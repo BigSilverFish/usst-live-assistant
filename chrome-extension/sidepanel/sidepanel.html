@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>USST 课程直录播助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-title-row">
+        <h1>USST 智慧录播助手</h1>
+        <span id="badgeMode" class="pill pill-neutral">待检测</span>
+      </div>
+      <p id="courseSubtitle" class="course-subtitle">请打开 live.usst.edu.cn 课程直播或点播页面</p>
+      <div class="header-actions">
+        <button id="btnRefreshSniff" type="button" class="btn btn-secondary btn-sm">刷新探测</button>
+        <label class="inline-switch">
+          <input id="chkChaseFrame" type="checkbox" checked>
+          <span>直播追帧</span>
+        </label>
+        <label class="inline-switch" title="自动隐藏课程页面的学号/姓名动态水印">
+          <input id="chkRemoveWatermark" type="checkbox" checked>
+          <span>去水印</span>
+        </label>
+        <button id="btnSyncLiveNow" type="button" class="btn btn-secondary btn-sm">立即追平</button>
+      </div>
+    </header>
+
+    <nav class="tab-bar" role="tablist" aria-label="功能分区">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="export">录播导出</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="subtitle">实时字幕</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings">设置与诊断</button>
+    </nav>
+
+    <main class="panel-body scroller">
+      <!-- Tab 1: 录播导出 -->
+      <section id="tab-export" class="tab-section active">
+        <div class="card">
+          <div class="card-header">
+            <h2>已探测媒体流</h2>
+            <span id="streamCountBadge" class="pill pill-info">0 个</span>
+          </div>
+          <div id="streamsEmpty" class="empty-hint">
+            暂未检测到媒体流。请进入课程直播/点播页并点击播放，或点击上方「刷新探测」。
+          </div>
+          <ul id="streamList" class="stream-list"></ul>
+        </div>
+
+        <div id="exportProgressCard" class="card hidden">
+          <div class="card-header">
+            <h2>导出进度</h2>
+            <button id="btnCancelExport" type="button" class="btn btn-danger btn-sm">停止</button>
+          </div>
+          <progress id="exportProgressBar" max="100" value="0" aria-label="录播导出进度"></progress>
+          <p id="exportProgressText" class="status-text" role="status" aria-live="polite">准备中...</p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>标签页兜底录制</h2>
+          </div>
+          <p class="helper-text">若平台使用 WebRTC 或加密流导致直链不可下载，可直接录制当前标签页媒体流。</p>
+          <div class="btn-row">
+            <button id="btnRecordTabVideo" type="button" class="btn btn-primary">录制视频 (WebM/MP4)</button>
+            <button id="btnRecordTabAudio" type="button" class="btn btn-secondary">仅录音频</button>
+          </div>
+          <button id="btnStopTabRecording" type="button" class="btn btn-danger full-width hidden">停止标签页录制并保存</button>
+        </div>
+      </section>
+
+      <!-- Tab 2: 实时字幕 -->
+      <section id="tab-subtitle" class="tab-section">
+        <div class="card">
+          <div class="btn-row">
+            <button id="btnToggleSubtitles" type="button" class="btn btn-primary full-width">开启实时字幕</button>
+          </div>
+          <div class="btn-row">
+            <button id="btnOfflineFileSub" type="button" class="btn btn-secondary full-width">本地 MP4/音频一键生成精准对齐字幕</button>
+            <button id="btnCancelOfflineSub" type="button" class="btn btn-danger btn-sm hidden">取消生成</button>
+          </div>
+          <input id="inputOfflineMediaFile" type="file" accept="video/*,audio/*" class="hidden">
+          <div class="overlay-controls">
+            <label class="inline-switch">
+              <input id="chkOverlayVisible" type="checkbox" checked>
+              <span>视频内悬浮字幕</span>
+            </label>
+            <label class="font-control">
+              <span>字号</span>
+              <input id="rangeOverlayFont" type="range" min="14" max="32" value="18">
+              <span id="lblOverlayFont">18px</span>
+            </label>
+          </div>
+          <p id="asrStatusText" class="status-text" role="status" aria-live="polite">未启动字幕识别</p>
+          <progress id="subtitleModelProgress" class="hidden" max="100" value="0" aria-label="离线语音模型下载进度"></progress>
+        </div>
+
+        <div id="platformCaptionBanner" class="card banner-card hidden">
+          <div class="card-header">
+            <h2>发现平台原生字幕</h2>
+            <button id="btnLoadPlatformCaptions" type="button" class="btn btn-primary btn-sm">一键导入</button>
+          </div>
+          <p id="platformCaptionInfo" class="helper-text">可直接加载并导出为 SRT / Markdown。</p>
+        </div>
+
+        <div class="card transcript-card">
+          <div class="card-header">
+            <h2>实时逐字稿</h2>
+            <span id="cueCountBadge" class="pill pill-neutral">0 句</span>
+          </div>
+          <div class="search-row">
+            <input id="inputTranscriptSearch" type="search" placeholder="搜索字幕关键词（点击条目可跳转视频）...">
+            <button id="btnClearTranscript" type="button" class="btn btn-secondary btn-sm">清空</button>
+          </div>
+          <div id="interimBox" class="interim-box hidden"></div>
+          <ul id="transcriptList" class="transcript-list scroller"></ul>
+          <div class="export-bar">
+            <button type="button" class="btn btn-secondary btn-sm" data-export-sub="srt">导出 SRT</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-export-sub="vtt">导出 VTT</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-export-sub="txt">导出 TXT</button>
+            <button type="button" class="btn btn-primary btn-sm" data-export-sub="md">导出 Markdown 笔记</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: 设置与诊断 -->
+      <section id="tab-settings" class="tab-section">
+        <div class="card">
+          <div class="card-header">
+            <h2>语音识别 (ASR) 配置</h2>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>识别模式</span>
+              <select id="selectAsrMode">
+                <option value="sherpa-wasm">浏览器真·流式离线 (Sherpa-ONNX · ~300ms 逐字上屏 · 默认推荐)</option>
+                <option value="dashscope-qwen-realtime">阿里云百炼 Qwen3-ASR Realtime（300ms 真流式 · 顶级精度）</option>
+                <option value="openai-compatible">本机 GPU (vLLM Qwen3-ASR-1.7B / whisper.cpp) / 硅基流动 / Groq</option>
+                <option value="offline-wasm">浏览器离线 Whisper (WASM/WebGPU · 整句高精度)</option>
+                <option value="local-ws">本地 WebSocket 流式 (Sherpa-ONNX 6006)</option>
+                <option value="deepgram-ws">Deepgram 实时流式 WebSocket</option>
+              </select>
+            </label>
+
+            <div id="offlineWasmSection" class="form-grid">
+              <label class="field">
+                <span>离线模型</span>
+                <select id="selectOfflineModel"></select>
+              </label>
+
+              <label class="field">
+                <span>模型下载镜像</span>
+                <select id="selectOfflineMirror">
+                  <option value="https://hf-mirror.com/">HF-Mirror 国内加速镜像（推荐）</option>
+                  <option value="https://huggingface.co/">HuggingFace 官方源</option>
+                </select>
+              </label>
+
+              <label id="fieldOfflineDevice" class="field hidden">
+                <span>推理设备</span>
+                <select id="selectOfflineDevice">
+                  <option value="auto">自动（WebGPU GPU 加速优先，自动回退 WASM）</option>
+                  <option value="wasm">仅 WASM (CPU 通用兼容)</option>
+                </select>
+              </label>
+
+              <div class="btn-row">
+                <button id="btnPreloadModel" type="button" class="btn btn-secondary">预下载 / 预热离线模型</button>
+              </div>
+              <progress id="modelProgressBar" class="hidden" max="100" value="0" aria-label="离线模型下载进度"></progress>
+              <p id="offlineCacheInfo" class="helper-text">本地缓存检测中...</p>
+            </div>
+
+            <div id="remoteAsrFields" class="form-grid hidden">
+              <label class="field">
+                <span>快速预设</span>
+                <select id="selectAsrPreset">
+                  <option value="">自定义...</option>
+                  <option value="dashscope-qwen-cn">阿里云百炼 qwen3-asr-flash-realtime（国内北京 · 推荐）</option>
+                  <option value="dashscope-qwen-intl">阿里云百炼 qwen3-asr-flash-realtime（国际新加坡）</option>
+                  <option value="local-vllm-qwen3-1.7b">本机 GPU · vLLM Qwen3-ASR-1.7B（离线免费最高精度）</option>
+                  <option value="local-vllm-qwen3-0.6b">本机 GPU · vLLM Qwen3-ASR-0.6B（离线省显存版）</option>
+                  <option value="local-sherpa">本地 Sherpa-ONNX 流式服务 (ws://127.0.0.1:6006)</option>
+                  <option value="local-whispercpp">本地 whisper.cpp (http://127.0.0.1:8080/inference)</option>
+                  <option value="siliconflow">硅基流动 SenseVoiceSmall (免费额度)</option>
+                  <option value="groq">Groq whisper-large-v3-turbo</option>
+                  <option value="openai">OpenAI gpt-4o-mini-transcribe</option>
+                  <option value="deepgram">Deepgram nova-2 (zh-CN)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>接口地址 (Endpoint)</span>
+                <input id="inputAsrEndpoint" type="text" placeholder="ws://127.0.0.1:6006 或 https://...">
+              </label>
+
+              <label class="field">
+                <span>模型名称 (Model)</span>
+                <input id="inputAsrModel" type="text" placeholder="FunAudioLLM/SenseVoiceSmall">
+              </label>
+
+              <label class="field">
+                <span>API Key（本地离线模式可留空）</span>
+                <input id="inputAsrApiKey" type="password" placeholder="sk-... 或留空">
+              </label>
+            </div>
+
+            <label class="field">
+              <span>识别语言</span>
+              <select id="selectAsrLanguage">
+                <option value="zh-CN">中文 (zh-CN)</option>
+                <option value="en-US">英文 (en-US)</option>
+                <option value="auto">自动/中英混杂 (auto)</option>
+              </select>
+            </label>
+          </div>
+          <div class="btn-row">
+            <button id="btnSaveSettings" type="button" class="btn btn-primary">保存配置</button>
+            <button id="btnTestAsrEndpoint" type="button" class="btn btn-secondary">测试连接</button>
+            <button id="btnClearModelCache" type="button" class="btn btn-secondary">清理离线缓存</button>
+          </div>
+          <p id="settingsStatusText" class="status-text" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>协议诊断报告 (Phase 0)</h2>
+            <button id="btnCopyDiag" type="button" class="btn btn-secondary btn-sm">复制 JSON</button>
+          </div>
+          <p class="helper-text">自动脱敏 `account_token` / `auth_key` 等凭据，用于验证点播格式 (MP4/HLS)、音轨与 CORS 头。</p>
+          <pre id="diagOutput" class="diag-pre scroller">暂无诊断数据</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

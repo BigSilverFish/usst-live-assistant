@@ -1,0 +1,17 @@
+{
+  "name": "usst-live-assistant",
+  "version": "0.1.0",
+  "description": "USST 课程直录播助手 Chrome Manifest V3 扩展与共享核心",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "sync": "node shared/usst-live-core/scripts/sync-targets.mjs --chrome",
+    "icons": "node shared/usst-live-core/scripts/sync-targets.mjs --icons",
+    "test": "node --test shared/usst-live-core/tests/*.test.mjs",
+    "setup:sherpa": "node chrome-extension/scripts/setup-sherpa-wasm.mjs",
+    "setup:whisper": "npm --prefix chrome-extension install --ignore-scripts && node chrome-extension/scripts/setup-offline-asr.mjs",
+    "setup": "npm run sync && npm run setup:sherpa && npm run setup:whisper",
+    "validate": "node chrome-extension/scripts/validate-extension.mjs",
+    "pack": "node scripts/pack-release.mjs"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "usst-live-chrome-extension",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "setup:offline-asr": "node scripts/setup-offline-asr.mjs",
+    "setup:sherpa-wasm": "node scripts/setup-sherpa-wasm.mjs",
+    "validate": "node scripts/validate-extension.mjs"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  }
+}
