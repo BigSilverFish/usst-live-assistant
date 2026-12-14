@@ -702,12 +702,28 @@ async function toggleBackgroundSubtitlesForTab(tab) {
   }
 
   const stored = await chrome.storage.local.get(['usstAsrSettings', 'usstOverlayOptions']);
+  const rawCfg = stored?.usstAsrSettings || {};
+  const isLegacyWasm =
+    rawCfg.mode === 'sherpa-wasm' || rawCfg.mode === 'offline-wasm' || !rawCfg.mode;
   const config = {
-    mode: 'sherpa-wasm',
-    sherpaModel: 'sherpa-zh-14m',
-    mirrorHost: 'https://hf-mirror.com/',
+    mode: 'openai-compatible',
+    endpoint: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+    model: 'Qwen/Qwen3-ASR-1.7B',
     language: 'zh-CN',
-    ...(stored?.usstAsrSettings || {}),
+    ...rawCfg,
+    ...(isLegacyWasm
+      ? {
+          mode: 'openai-compatible',
+          endpoint:
+            rawCfg.endpoint && rawCfg.endpoint !== 'ws://127.0.0.1:6006'
+              ? rawCfg.endpoint
+              : 'http://127.0.0.1:8000/v1/audio/transcriptions',
+          model:
+            rawCfg.model && rawCfg.model !== 'FunAudioLLM/SenseVoiceSmall'
+              ? rawCfg.model
+              : 'Qwen/Qwen3-ASR-1.7B',
+        }
+      : {}),
   };
 
   await sendToTabSafe(tab.id, {
@@ -1121,61 +1137,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           payload: message,
         }).catch(() => {});
         sendResponse({ ok: true });
-        return;
-      }
-
-      if (type === 'OFFSCREEN_MODEL_PROGRESS') {
-        chrome.runtime.sendMessage({
-          type: 'MODEL_DOWNLOAD_PROGRESS',
-          payload: message,
-        }).catch(() => {});
-        sendResponse({ ok: true });
-        return;
-      }
-
-      if (type === 'PRELOAD_OFFLINE_MODEL') {
-        await ensureOffscreenDocument(
-          ['USER_MEDIA', 'AUDIO_PLAYBACK'],
-          'Download and warm up offline speech recognition model in browser cache',
-        );
-        const resp = await chrome.runtime.sendMessage({
-          type: 'OFFSCREEN_PRELOAD_MODEL',
-          config: message.config || {},
-        });
-        sendResponse(resp || { ok: true });
-        return;
-      }
-
-      if (type === 'GET_OFFLINE_CACHE_STATUS') {
-        const cacheNames = ['sherpa-onnx-models-v1', 'transformers-cache', 'usst-live-asr-models-v1'];
-        const entries = [];
-        let totalBytes = 0;
-        for (const name of cacheNames) {
-          if (!(await caches.has(name))) continue;
-          const cache = await caches.open(name);
-          const keys = await cache.keys();
-          for (const req of keys) {
-            let bytes = 0;
-            try {
-              const resp = await cache.match(req);
-              const len = Number(resp?.headers?.get('content-length') || 0);
-              if (Number.isFinite(len) && len > 0) bytes = len;
-            } catch {}
-            totalBytes += bytes;
-            entries.push({ cache: name, url: req.url, bytes });
-          }
-        }
-        sendResponse({
-          ok: true,
-          status: { supported: true, fileCount: entries.length, totalBytes, entries },
-        });
-        return;
-      }
-
-      if (type === 'CLEAR_OFFLINE_CACHE') {
-        const cacheNames = ['sherpa-onnx-models-v1', 'transformers-cache', 'usst-live-asr-models-v1'];
-        await Promise.all(cacheNames.map((name) => caches.delete(name)));
-        sendResponse({ ok: true, cleared: true });
         return;
       }
 

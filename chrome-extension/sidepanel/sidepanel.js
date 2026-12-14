@@ -1,5 +1,8 @@
 import { downsampleFloat32ToInt16 } from '../vendor/usst-live-core/audio/pcm-vad.js';
-import { sanitizeFilename } from '../vendor/usst-live-core/protocol/live-constants.js';
+import {
+  getTargetAddressSpace,
+  sanitizeFilename,
+} from '../vendor/usst-live-core/protocol/live-constants.js';
 import {
   exportToMarkdown,
   exportToSrt,
@@ -92,29 +95,14 @@ const PRESETS = {
   },
 };
 
-const SHERPA_MODEL_OPTIONS = [
-  { value: 'sherpa-zh-14m', label: 'Zipformer 中文极速 (~24MB · ~300ms 逐字流式推荐)' },
-  { value: 'sherpa-zh-en-bilingual', label: 'Zipformer 中英双语 (~189MB · 中英混讲课堂)' },
-  { value: 'sherpa-zh-ctc-small', label: 'Zipformer CTC 中文轻量 (~25MB · 单模型)' },
-];
-
-const WHISPER_MODEL_OPTIONS = [
-  { value: 'onnx-community/whisper-base', label: 'Whisper Base（中英均衡 · ~75MB）' },
-  { value: 'onnx-community/whisper-tiny', label: 'Whisper Tiny（极速轻量 · ~45MB）' },
-  { value: 'onnx-community/whisper-small', label: 'Whisper Small（高精度 · 建议 WebGPU ~250MB）' },
-];
-
 const DEFAULT_ASR_SETTINGS = {
-  settingsVersion: 2,
-  mode: 'sherpa-wasm',
-  sherpaModel: 'sherpa-zh-14m',
-  offlineModel: 'onnx-community/whisper-base',
-  mirrorHost: 'https://hf-mirror.com/',
-  device: 'auto',
-  endpoint: 'ws://127.0.0.1:6006',
-  model: 'FunAudioLLM/SenseVoiceSmall',
+  settingsVersion: 3,
+  mode: 'openai-compatible',
+  endpoint: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+  model: 'Qwen/Qwen3-ASR-1.7B',
   apiKey: '',
   language: 'zh-CN',
+  hotwords: '',
 };
 
 const store = new TranscriptStore();
@@ -174,15 +162,6 @@ const el = {
   exportSubButtons: Array.from(document.querySelectorAll('[data-export-sub]')),
   btnGenerateNotes: document.getElementById('btnGenerateNotes'),
   selectAsrMode: document.getElementById('selectAsrMode'),
-  offlineWasmSection: document.getElementById('offlineWasmSection'),
-  remoteAsrFields: document.getElementById('remoteAsrFields'),
-  selectOfflineModel: document.getElementById('selectOfflineModel'),
-  selectOfflineMirror: document.getElementById('selectOfflineMirror'),
-  fieldOfflineDevice: document.getElementById('fieldOfflineDevice'),
-  selectOfflineDevice: document.getElementById('selectOfflineDevice'),
-  btnPreloadModel: document.getElementById('btnPreloadModel'),
-  modelProgressBar: document.getElementById('modelProgressBar'),
-  offlineCacheInfo: document.getElementById('offlineCacheInfo'),
   selectAsrPreset: document.getElementById('selectAsrPreset'),
   inputAsrEndpoint: document.getElementById('inputAsrEndpoint'),
   inputAsrModel: document.getElementById('inputAsrModel'),
@@ -191,7 +170,6 @@ const el = {
   inputAsrHotwords: document.getElementById('inputAsrHotwords'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
   btnTestAsrEndpoint: document.getElementById('btnTestAsrEndpoint'),
-  btnClearModelCache: document.getElementById('btnClearModelCache'),
   settingsStatusText: document.getElementById('settingsStatusText'),
   btnOpenUsstAiLogin: document.getElementById('btnOpenUsstAiLogin'),
   btnSyncUsstAiKey: document.getElementById('btnSyncUsstAiKey'),
@@ -733,54 +711,12 @@ async function runOfflineAlignedSubtitles({ stream, file } = {}) {
   }
 }
 
-let selectedSherpaModel = DEFAULT_ASR_SETTINGS.sherpaModel;
-let selectedWhisperModel = DEFAULT_ASR_SETTINGS.offlineModel;
-
-function populateOfflineModelSelect(mode) {
-  const isSherpa = mode === 'sherpa-wasm';
-  const options = isSherpa ? SHERPA_MODEL_OPTIONS : WHISPER_MODEL_OPTIONS;
-  const preferred = isSherpa ? selectedSherpaModel : selectedWhisperModel;
-  el.selectOfflineModel.textContent = '';
-  for (const opt of options) {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.label;
-    el.selectOfflineModel.appendChild(o);
-  }
-  const hasPreferred = options.some((o) => o.value === preferred);
-  el.selectOfflineModel.value = hasPreferred ? preferred : options[0].value;
-}
-
-function syncModeVisibility() {
-  const mode = el.selectAsrMode.value;
-  const isSherpa = mode === 'sherpa-wasm';
-  const isWhisper = mode === 'offline-wasm';
-  const isOfflineLocal = isSherpa || isWhisper;
-  el.offlineWasmSection.classList.toggle('hidden', !isOfflineLocal);
-  el.remoteAsrFields.classList.toggle('hidden', isOfflineLocal);
-  el.fieldOfflineDevice.classList.toggle('hidden', !isWhisper);
-  if (isOfflineLocal) {
-    populateOfflineModelSelect(mode);
-  }
-}
-
-async function refreshOfflineCacheStatus() {
-  try {
-    const resp = await chrome.runtime.sendMessage({ type: 'GET_OFFLINE_CACHE_STATUS' });
-    const st = resp?.status;
-    if (!st?.supported) {
-      el.offlineCacheInfo.textContent = '当前环境不支持 Cache Storage';
-      return;
-    }
-    if (st.fileCount === 0) {
-      el.offlineCacheInfo.textContent = '尚未缓存离线模型（首次开启实时字幕时会自动下载并永久缓存）';
-    } else {
-      el.offlineCacheInfo.textContent = `已缓存 ${st.fileCount} 个模型文件（约 ${formatBytes(st.totalBytes)}）`;
-    }
-  } catch {
-    el.offlineCacheInfo.textContent = '暂无法读取缓存状态';
-  }
-}
+const SUPPORTED_ASR_MODES = new Set([
+  'openai-compatible',
+  'dashscope-qwen-realtime',
+  'local-ws',
+  'deepgram-ws',
+]);
 
 async function loadSettings() {
   const stored = await chrome.storage.local.get([
@@ -792,26 +728,25 @@ async function loadSettings() {
   const rawAsr = stored[ASR_SETTINGS_KEY] || {};
   const asr = { ...DEFAULT_ASR_SETTINGS, ...rawAsr };
 
-  // 若用户此前未配置远程 Key 且仍停留在旧默认 Whisper，自动升级到低延迟流式 Sherpa-ONNX
-  if (rawAsr.settingsVersion !== 2 && rawAsr.mode === 'offline-wasm' && !rawAsr.apiKey) {
-    asr.mode = 'sherpa-wasm';
-    asr.settingsVersion = 2;
+  // 已移除浏览器内 WASM 模式，旧配置自动平滑迁移到 OpenAI 兼容接口
+  if (!SUPPORTED_ASR_MODES.has(asr.mode)) {
+    asr.mode = 'openai-compatible';
+    if (!asr.endpoint || asr.endpoint === 'ws://127.0.0.1:6006') {
+      asr.endpoint = DEFAULT_ASR_SETTINGS.endpoint;
+    }
+    if (!asr.model || asr.model === 'FunAudioLLM/SenseVoiceSmall') {
+      asr.model = DEFAULT_ASR_SETTINGS.model;
+    }
+    asr.settingsVersion = 3;
     await chrome.storage.local.set({ [ASR_SETTINGS_KEY]: asr }).catch(() => {});
   }
 
-  selectedSherpaModel = asr.sherpaModel || DEFAULT_ASR_SETTINGS.sherpaModel;
-  selectedWhisperModel = asr.offlineModel || DEFAULT_ASR_SETTINGS.offlineModel;
-
   el.selectAsrMode.value = asr.mode;
-  el.selectOfflineMirror.value = asr.mirrorHost || DEFAULT_ASR_SETTINGS.mirrorHost;
-  el.selectOfflineDevice.value = asr.device || DEFAULT_ASR_SETTINGS.device;
   el.inputAsrEndpoint.value = asr.endpoint;
   el.inputAsrModel.value = asr.model;
   el.inputAsrApiKey.value = asr.apiKey;
   el.selectAsrLanguage.value = asr.language;
   if (el.inputAsrHotwords) el.inputAsrHotwords.value = asr.hotwords || '';
-  syncModeVisibility();
-  void refreshOfflineCacheStatus();
 
   const overlay = { visible: true, fontSize: 18, ...(stored[OVERLAY_SETTINGS_KEY] || {}) };
   el.chkOverlayVisible.checked = Boolean(overlay.visible);
@@ -856,25 +791,11 @@ async function saveLlmSettings({ silent = false } = {}) {
 }
 
 function readAsrConfigFromForm() {
-  const mode = el.selectAsrMode.value;
-  if (mode === 'sherpa-wasm') {
-    selectedSherpaModel = el.selectOfflineModel.value || selectedSherpaModel;
-  } else if (mode === 'offline-wasm') {
-    selectedWhisperModel = el.selectOfflineModel.value || selectedWhisperModel;
-  }
   return {
-    settingsVersion: 2,
-    mode,
-    sherpaModel: selectedSherpaModel,
-    offlineModel: selectedWhisperModel,
-    mirrorHost: el.selectOfflineMirror.value,
-    device: el.selectOfflineDevice.value,
+    settingsVersion: 3,
+    mode: el.selectAsrMode.value,
     endpoint: el.inputAsrEndpoint.value.trim(),
-    model: mode === 'sherpa-wasm'
-      ? selectedSherpaModel
-      : mode === 'offline-wasm'
-        ? selectedWhisperModel
-        : el.inputAsrModel.value.trim(),
+    model: el.inputAsrModel.value.trim(),
     apiKey: el.inputAsrApiKey.value.trim(),
     language: el.selectAsrLanguage.value,
     hotwords: el.inputAsrHotwords ? el.inputAsrHotwords.value.trim() : '',
@@ -1611,19 +1532,8 @@ el.selectAsrMode.addEventListener('change', () => {
     el.inputAsrEndpoint.value = 'http://127.0.0.1:8000/v1/audio/transcriptions';
     el.inputAsrModel.value = 'Qwen/Qwen3-ASR-1.7B';
   }
-  syncModeVisibility();
   scheduleAutoSaveAsrSettings(true);
 });
-el.selectOfflineModel.addEventListener('change', () => {
-  if (el.selectAsrMode.value === 'sherpa-wasm') {
-    selectedSherpaModel = el.selectOfflineModel.value;
-  } else if (el.selectAsrMode.value === 'offline-wasm') {
-    selectedWhisperModel = el.selectOfflineModel.value;
-  }
-  scheduleAutoSaveAsrSettings(true);
-});
-el.selectOfflineMirror.addEventListener('change', () => scheduleAutoSaveAsrSettings(true));
-el.selectOfflineDevice.addEventListener('change', () => scheduleAutoSaveAsrSettings(true));
 el.selectAsrLanguage.addEventListener('change', () => scheduleAutoSaveAsrSettings(true));
 el.inputAsrEndpoint.addEventListener('input', () => scheduleAutoSaveAsrSettings(false));
 el.inputAsrModel.addEventListener('input', () => scheduleAutoSaveAsrSettings(false));
@@ -1636,34 +1546,7 @@ el.selectAsrPreset.addEventListener('change', () => {
   el.inputAsrEndpoint.value = preset.endpoint;
   el.inputAsrModel.value = preset.model;
   el.selectAsrLanguage.value = preset.language;
-  syncModeVisibility();
   scheduleAutoSaveAsrSettings(true);
-});
-
-el.btnPreloadModel.addEventListener('click', async () => {
-  const config = await saveAsrSettings();
-  el.btnPreloadModel.disabled = true;
-  el.modelProgressBar.classList.remove('hidden');
-  el.modelProgressBar.removeAttribute('value');
-  el.settingsStatusText.textContent = '正在准备下载离线模型...';
-  try {
-    const resp = await chrome.runtime.sendMessage({
-      type: 'PRELOAD_OFFLINE_MODEL',
-      config,
-    });
-    if (resp?.ok) {
-      el.modelProgressBar.max = 100;
-      el.modelProgressBar.value = 100;
-      el.settingsStatusText.textContent = `离线模型已就绪 (${resp.model} · ${String(resp.device || 'wasm').toUpperCase()})`;
-      await refreshOfflineCacheStatus();
-    } else {
-      el.settingsStatusText.textContent = `模型下载失败：${resp?.error || '未知错误'}`;
-    }
-  } catch (err) {
-    el.settingsStatusText.textContent = `模型下载失败：${err?.message || String(err)}`;
-  } finally {
-    el.btnPreloadModel.disabled = false;
-  }
 });
 
 el.btnSaveSettings.addEventListener('click', async () => {
@@ -1734,10 +1617,7 @@ el.btnTestAsrEndpoint.addEventListener('click', async () => {
       const probePath = cfg.endpoint.includes('/v1/') ? '/v1/models' : '/';
       const probeUrl = `${targetUrl.origin}${probePath}`;
       const headers = cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {};
-      const isLoopbackHost =
-        targetUrl.hostname === '127.0.0.1' ||
-        targetUrl.hostname === 'localhost' ||
-        targetUrl.hostname === '[::1]';
+      const addrSpace = getTargetAddressSpace(probeUrl);
 
       const probeOnce = async (url) => {
         const init = {
@@ -1745,14 +1625,14 @@ el.btnTestAsrEndpoint.addEventListener('click', async () => {
           headers,
           signal: AbortSignal.timeout(5000),
         };
-        if (isLoopbackHost) {
-          init.targetAddressSpace = 'loopback';
+        if (addrSpace) {
+          init.targetAddressSpace = addrSpace;
         }
         try {
           return await fetch(url, init);
         } catch (err) {
           if (
-            isLoopbackHost &&
+            addrSpace &&
             err instanceof TypeError &&
             /targetAddressSpace|enum/i.test(err.message || '')
           ) {
@@ -1841,35 +1721,12 @@ el.btnTestAsrEndpoint.addEventListener('click', async () => {
       return;
     }
 
-    // sherpa-wasm / offline-wasm
-    const mirror = cfg.mirrorHost || 'https://hf-mirror.com/';
-    let mirrorStatus = '';
-    try {
-      let r = await fetch(mirror, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
-      if (!r.ok && r.status === 405) {
-        r = await fetch(mirror, { method: 'GET', signal: AbortSignal.timeout(5000) });
-      }
-      mirrorStatus = r.ok ? `镜像可达 (${mirror} · HTTP ${r.status})` : `镜像返回 HTTP ${r.status} (${mirror})`;
-    } catch (err) {
-      mirrorStatus = `镜像不可达 (${mirror}): ${err?.message || String(err)}`;
-    }
-    const cacheResp = await chrome.runtime.sendMessage({ type: 'GET_OFFLINE_CACHE_STATUS' }).catch(() => null);
-    const st = cacheResp?.status;
-    const cacheText = st?.supported
-      ? `本地已缓存 ${st.fileCount} 个文件 (${formatBytes(st.totalBytes)})`
-      : '无本地缓存信息';
-    el.settingsStatusText.textContent = `${mirrorStatus}；${cacheText}`;
+    el.settingsStatusText.textContent = `暂不支持测试的模式: ${cfg.mode}`;
   } catch (err) {
     el.settingsStatusText.textContent = `测试失败：${err?.message || String(err)}`;
   } finally {
     el.btnTestAsrEndpoint.disabled = false;
   }
-});
-
-el.btnClearModelCache.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'CLEAR_OFFLINE_CACHE' }).catch(() => {});
-  el.settingsStatusText.textContent = '已清理离线模型缓存';
-  await refreshOfflineCacheStatus();
 });
 
 el.selectLlmPreset?.addEventListener('change', () => {
@@ -2026,29 +1883,6 @@ chrome.runtime.onMessage.addListener((message) => {
   } else if (message?.type === 'CAPTURE_STATE_UPDATED') {
     currentCapture = message.capture || currentCapture;
     renderCaptureState();
-  } else if (message?.type === 'MODEL_DOWNLOAD_PROGRESS') {
-    const p = message.payload || {};
-    if (p.status === 'ready') {
-      el.modelProgressBar.max = 100;
-      el.modelProgressBar.value = 100;
-      el.subtitleModelProgress.classList.add('hidden');
-      void refreshOfflineCacheStatus();
-    } else if (p.status === 'status' && p.message) {
-      el.settingsStatusText.textContent = p.message;
-      el.asrStatusText.textContent = p.message;
-    } else if (Number.isFinite(Number(p.progress))) {
-      const pct = Math.max(0, Math.min(100, Math.round(Number(p.progress))));
-      const fileLabel = p.file ? String(p.file).split('/').pop() : '模型权重';
-      el.modelProgressBar.classList.remove('hidden');
-      el.modelProgressBar.max = 100;
-      el.modelProgressBar.value = pct;
-      el.subtitleModelProgress.classList.remove('hidden');
-      el.subtitleModelProgress.max = 100;
-      el.subtitleModelProgress.value = pct;
-      const msgText = `正在下载 ${fileLabel} (${pct}%)`;
-      el.settingsStatusText.textContent = msgText;
-      el.asrStatusText.textContent = msgText;
-    }
   } else if (message?.type === 'SUBTITLE_UPDATE') {
     const p = message.payload || {};
     if (p.kind === 'status' && p.status) {

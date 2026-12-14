@@ -89,45 +89,6 @@ function collectFiles(dir, exts) {
   return out;
 }
 
-// Verify offline WASM & Sherpa-ONNX streaming runtime artifacts
-const asrRuntimeDir = path.join(EXT_ROOT, 'vendor', 'asr-runtime');
-const loaderPath = path.join(asrRuntimeDir, 'loader.js');
-const bundlePath = path.join(asrRuntimeDir, 'transformers.web.js');
-assert(fs.existsSync(loaderPath), 'Missing vendor/asr-runtime/loader.js');
-assert(fs.existsSync(bundlePath), 'Missing vendor/asr-runtime/transformers.web.js (run setup-offline-asr.mjs)');
-const hasRuntimeWasm = fs.existsSync(asrRuntimeDir) && fs.readdirSync(asrRuntimeDir).some((n) => n.startsWith('ort-wasm') && n.endsWith('.wasm'));
-assert(hasRuntimeWasm, 'Missing ort-wasm*.wasm in vendor/asr-runtime/ (run setup-offline-asr.mjs)');
-
-const sherpaDir = path.join(EXT_ROOT, 'vendor', 'sherpa-runtime');
-const sherpaLoaderPath = path.join(sherpaDir, 'sherpa-loader.js');
-const sherpaAsrJsPath = path.join(sherpaDir, 'sherpa-onnx-asr.js');
-const sherpaWasmJsPath = path.join(sherpaDir, 'sherpa-onnx-wasm-main-asr.js');
-const sherpaWasmBinPath = path.join(sherpaDir, 'sherpa-onnx-wasm-main-asr.wasm');
-assert(fs.existsSync(sherpaLoaderPath), 'Missing vendor/sherpa-runtime/sherpa-loader.js');
-assert(fs.existsSync(sherpaAsrJsPath), 'Missing vendor/sherpa-runtime/sherpa-onnx-asr.js (run setup-sherpa-wasm.mjs)');
-assert(fs.existsSync(sherpaWasmJsPath), 'Missing vendor/sherpa-runtime/sherpa-onnx-wasm-main-asr.js (run setup-sherpa-wasm.mjs)');
-assert(fs.existsSync(sherpaWasmBinPath), 'Missing vendor/sherpa-runtime/sherpa-onnx-wasm-main-asr.wasm (run setup-sherpa-wasm.mjs)');
-if (fs.existsSync(sherpaWasmBinPath)) {
-  const buf = fs.readFileSync(sherpaWasmBinPath);
-  assert(buf.subarray(0, 4).toString('hex') === '0061736d' && buf.byteLength > 1_000_000, 'sherpa-onnx-wasm-main-asr.wasm is invalid or truncated');
-}
-for (const file of [sherpaAsrJsPath, sherpaWasmJsPath]) {
-  if (fs.existsSync(file)) {
-    const src = fs.readFileSync(file, 'utf8');
-    assert(!/\beval\s*\(/.test(src) && !/new\s+Function\s*\(/.test(src), `CSP-unsafe eval/Function in ${path.relative(EXT_ROOT, file)}`);
-    assert(!src.includes('.data'), `Unexpected Emscripten .data preload reference in ${path.relative(EXT_ROOT, file)}`);
-  }
-}
-
-const bareImportRegex = /\bimport\s*(?:[\w*{},\s]+\s*from\s*)?["'](?![./])[^"']+["']/;
-for (const file of [bundlePath, loaderPath, sherpaLoaderPath]) {
-  if (fs.existsSync(file)) {
-    const src = fs.readFileSync(file, 'utf8');
-    const bare = src.match(bareImportRegex);
-    assert(!bare, `Bare ES module specifier forbidden in browser runtime (${path.relative(EXT_ROOT, file)}): ${bare?.[0]}`);
-  }
-}
-
 for (const htmlFile of collectFiles(EXT_ROOT, ['.html'])) {
   const html = fs.readFileSync(htmlFile, 'utf8');
   assert(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), `Inline <script> forbidden in MV3: ${path.relative(EXT_ROOT, htmlFile)}`);
@@ -137,12 +98,7 @@ for (const htmlFile of collectFiles(EXT_ROOT, ['.html'])) {
 // 3. Syntax-check first-party JS/MJS files in shared/usst-live-core and chrome-extension
 const jsFiles = [
   ...collectFiles(path.join(REPO_ROOT, 'shared', 'usst-live-core'), ['.js', '.mjs']),
-  ...collectFiles(EXT_ROOT, ['.js', '.mjs']).filter((f) => {
-    const rel = path.relative(EXT_ROOT, f).replace(/\\/g, '/');
-    if (rel.startsWith('vendor/asr-runtime/') && !rel.endsWith('/loader.js')) return false;
-    if (rel.startsWith('vendor/sherpa-runtime/') && !rel.endsWith('/sherpa-loader.js')) return false;
-    return true;
-  }),
+  ...collectFiles(EXT_ROOT, ['.js', '.mjs']),
 ];
 
 for (const file of jsFiles) {

@@ -94,7 +94,7 @@
             </label>
           </div>
           <p id="asrStatusText" class="status-text" role="status" aria-live="polite">未启动字幕识别</p>
-          <progress id="subtitleModelProgress" class="hidden" max="100" value="0" aria-label="离线语音模型下载进度"></progress>
+          <progress id="subtitleModelProgress" class="hidden" max="100" value="0" aria-label="对齐字幕生成进度"></progress>
         </div>
 
         <div id="platformCaptionBanner" class="card banner-card hidden">
@@ -138,55 +138,24 @@
             <label class="field">
               <span>识别模式</span>
               <select id="selectAsrMode">
-                <option value="sherpa-wasm">浏览器真·流式离线 (Sherpa-ONNX · ~300ms 逐字上屏 · 默认推荐)</option>
+                <option value="openai-compatible">OpenAI 兼容接口（本机/局域网 vLLM Qwen3-ASR · whisper.cpp · 硅基流动 · Groq · OpenAI）</option>
                 <option value="dashscope-qwen-realtime">阿里云百炼 Qwen3-ASR Realtime（300ms 真流式 · 顶级精度）</option>
-                <option value="openai-compatible">本机 GPU (vLLM Qwen3-ASR-1.7B / whisper.cpp) / 硅基流动 / Groq</option>
-                <option value="offline-wasm">浏览器离线 Whisper (WASM/WebGPU · 整句高精度)</option>
-                <option value="local-ws">本地 WebSocket 流式 (Sherpa-ONNX 6006)</option>
+                <option value="local-ws">本地/局域网 WebSocket 流式 (Sherpa-ONNX 6006)</option>
                 <option value="deepgram-ws">Deepgram 实时流式 WebSocket</option>
               </select>
             </label>
 
-            <div id="offlineWasmSection" class="form-grid">
-              <label class="field">
-                <span>离线模型</span>
-                <select id="selectOfflineModel"></select>
-              </label>
-
-              <label class="field">
-                <span>模型下载镜像</span>
-                <select id="selectOfflineMirror">
-                  <option value="https://hf-mirror.com/">HF-Mirror 国内加速镜像（推荐）</option>
-                  <option value="https://huggingface.co/">HuggingFace 官方源</option>
-                </select>
-              </label>
-
-              <label id="fieldOfflineDevice" class="field hidden">
-                <span>推理设备</span>
-                <select id="selectOfflineDevice">
-                  <option value="auto">自动（WebGPU GPU 加速优先，自动回退 WASM）</option>
-                  <option value="wasm">仅 WASM (CPU 通用兼容)</option>
-                </select>
-              </label>
-
-              <div class="btn-row">
-                <button id="btnPreloadModel" type="button" class="btn btn-secondary">预下载 / 预热离线模型</button>
-              </div>
-              <progress id="modelProgressBar" class="hidden" max="100" value="0" aria-label="离线模型下载进度"></progress>
-              <p id="offlineCacheInfo" class="helper-text">本地缓存检测中...</p>
-            </div>
-
-            <div id="remoteAsrFields" class="form-grid hidden">
+            <div id="remoteAsrFields" class="form-grid">
               <label class="field">
                 <span>快速预设</span>
                 <select id="selectAsrPreset">
                   <option value="">自定义...</option>
+                  <option value="local-vllm-qwen3-1.7b">本机/局域网 GPU · vLLM Qwen3-ASR-1.7B（离线免费最高精度）</option>
+                  <option value="local-vllm-qwen3-0.6b">本机/局域网 GPU · vLLM Qwen3-ASR-0.6B（离线省显存版）</option>
                   <option value="dashscope-qwen-cn">阿里云百炼 qwen3-asr-flash-realtime（国内北京 · 推荐）</option>
                   <option value="dashscope-qwen-intl">阿里云百炼 qwen3-asr-flash-realtime（国际新加坡）</option>
-                  <option value="local-vllm-qwen3-1.7b">本机 GPU · vLLM Qwen3-ASR-1.7B（离线免费最高精度）</option>
-                  <option value="local-vllm-qwen3-0.6b">本机 GPU · vLLM Qwen3-ASR-0.6B（离线省显存版）</option>
-                  <option value="local-sherpa">本地 Sherpa-ONNX 流式服务 (ws://127.0.0.1:6006)</option>
-                  <option value="local-whispercpp">本地 whisper.cpp (http://127.0.0.1:8080/inference)</option>
+                  <option value="local-sherpa">本地/局域网 Sherpa-ONNX 流式服务 (ws://127.0.0.1:6006)</option>
+                  <option value="local-whispercpp">本地/局域网 whisper.cpp (http://127.0.0.1:8080/inference)</option>
                   <option value="siliconflow">硅基流动 SenseVoiceSmall (免费额度)</option>
                   <option value="groq">Groq whisper-large-v3-turbo</option>
                   <option value="openai">OpenAI gpt-4o-mini-transcribe</option>
@@ -196,16 +165,16 @@
 
               <label class="field">
                 <span>接口地址 (Endpoint)</span>
-                <input id="inputAsrEndpoint" type="text" placeholder="ws://127.0.0.1:6006 或 https://...">
+                <input id="inputAsrEndpoint" type="text" placeholder="http://127.0.0.1:8000/v1/audio/transcriptions 或 http://192.168.x.x:8000/...">
               </label>
 
               <label class="field">
                 <span>模型名称 (Model)</span>
-                <input id="inputAsrModel" type="text" placeholder="FunAudioLLM/SenseVoiceSmall">
+                <input id="inputAsrModel" type="text" placeholder="Qwen/Qwen3-ASR-1.7B">
               </label>
 
               <label class="field">
-                <span>API Key（本地离线模式可留空）</span>
+                <span>API Key（本机 / 局域网服务可留空）</span>
                 <input id="inputAsrApiKey" type="password" placeholder="sk-... 或留空">
               </label>
             </div>
@@ -227,7 +196,6 @@
           <div class="btn-row">
             <button id="btnSaveSettings" type="button" class="btn btn-primary">保存配置</button>
             <button id="btnTestAsrEndpoint" type="button" class="btn btn-secondary">测试连接</button>
-            <button id="btnClearModelCache" type="button" class="btn btn-secondary">清理离线缓存</button>
           </div>
           <p id="settingsStatusText" class="status-text" role="status" aria-live="polite"></p>
         </div>

@@ -81,3 +81,68 @@ export function sanitizeFilename(name, fallback = 'usst_course') {
   if (!raw) return fallback;
   return raw.slice(0, 96).replace(/[. ]+$/g, '') || fallback;
 }
+
+/**
+ * 判断 URL 所属的 Chrome LNA 目标地址空间：
+ * - 'loopback': localhost / 127.0.0.0/8 / ::1
+ * - 'local': 私网 IPv4 (10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10)、IPv6 ULA/Link-Local、*.local/*.lan/*.internal 或单标签内网主机名
+ * - null: 公网地址或无效 URL
+ */
+export function getTargetAddressSpace(rawUrl) {
+  let host;
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!host) return null;
+
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    return 'loopback';
+  }
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') {
+    return 'loopback';
+  }
+
+  const ipv4Parts = host.split('.');
+  if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d{1,3}$/.test(p))) {
+    const octets = ipv4Parts.map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      const [a, b] = octets;
+      if (a === 127) return 'loopback';
+      if (a === 10) return 'local';
+      if (a === 172 && b >= 16 && b <= 31) return 'local';
+      if (a === 192 && b === 168) return 'local';
+      if (a === 169 && b === 254) return 'local';
+      if (a === 100 && b >= 64 && b <= 127) return 'local';
+      return null;
+    }
+  }
+
+  if (host.includes(':')) {
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
+      return 'local';
+    }
+    return null;
+  }
+
+  if (
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.internal') ||
+    /^[a-z0-9-]+$/i.test(host)
+  ) {
+    return 'local';
+  }
+
+  return null;
+}
+
+export function isLoopbackUrl(rawUrl) {
+  return getTargetAddressSpace(rawUrl) === 'loopback';
+}
+
+export function isLocalOrLanUrl(rawUrl) {
+  return getTargetAddressSpace(rawUrl) !== null;
+}

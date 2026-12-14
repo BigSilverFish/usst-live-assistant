@@ -1,10 +1,5 @@
 import { downsampleFloat32ToInt16 } from '../vendor/usst-live-core/audio/pcm-vad.js';
-import {
-  clearOfflineModelCache,
-  createAsrEngine,
-  getOfflineModelCacheStatus,
-  preloadOfflineAsrModel,
-} from './asr-engines.js';
+import { createAsrEngine } from './asr-engines.js';
 
 let activeAsrSession = null;
 let activeRecorderSession = null;
@@ -14,15 +9,6 @@ function sendAsrEvent(payload) {
   chrome.runtime
     .sendMessage({
       type: 'OFFSCREEN_ASR_EVENT',
-      ...payload,
-    })
-    .catch(() => {});
-}
-
-function sendModelProgress(payload) {
-  chrome.runtime
-    .sendMessage({
-      type: 'OFFSCREEN_MODEL_PROGRESS',
       ...payload,
     })
     .catch(() => {});
@@ -377,28 +363,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           activeBlobUrls.delete(message.url);
         }
         sendResponse({ ok: true });
-        return;
-      }
-      if (type === 'OFFSCREEN_PRELOAD_MODEL') {
-        const loaded = await preloadOfflineAsrModel(message.config || {}, {
-          onProgress(info) {
-            sendModelProgress({ ...info });
-          },
-          onStatus(status) {
-            sendModelProgress({ status: 'status', message: status });
-          },
-        });
-        sendResponse({ ok: true, model: loaded.model, device: loaded.device });
-        return;
-      }
-      if (type === 'OFFSCREEN_GET_CACHE_STATUS') {
-        const status = await getOfflineModelCacheStatus();
-        sendResponse({ ok: true, status });
-        return;
-      }
-      if (type === 'OFFSCREEN_CLEAR_CACHE') {
-        const cleared = await clearOfflineModelCache();
-        sendResponse({ ok: true, cleared });
         return;
       }
     } catch (err) {

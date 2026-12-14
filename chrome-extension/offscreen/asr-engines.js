@@ -3,66 +3,17 @@ import {
   encodeWavFromInt16,
 } from '../vendor/usst-live-core/audio/pcm-vad.js';
 import {
+  getTargetAddressSpace,
+  isLocalOrLanUrl,
+  isLoopbackUrl,
+} from '../vendor/usst-live-core/protocol/live-constants.js';
+import {
   buildAsrPrompt,
   cleanAsrText,
 } from '../vendor/usst-live-core/subtitle/transcript-sanitizer.js';
 
-export const OFFLINE_MODEL_CACHE_NAMES = [
-  'sherpa-onnx-models-v1',
-  'transformers-cache',
-  'usst-live-asr-models-v1',
-];
-
-export async function getOfflineModelCacheStatus() {
-  if (typeof caches === 'undefined') {
-    return { supported: false, fileCount: 0, totalBytes: 0, entries: [] };
-  }
-  const entries = [];
-  let totalBytes = 0;
-
-  for (const name of OFFLINE_MODEL_CACHE_NAMES) {
-    if (!(await caches.has(name))) continue;
-    const cache = await caches.open(name);
-    const keys = await cache.keys();
-    for (const req of keys) {
-      let bytes = 0;
-      try {
-        const resp = await cache.match(req);
-        const len = Number(resp?.headers?.get('content-length') || 0);
-        if (Number.isFinite(len) && len > 0) bytes = len;
-      } catch {}
-      totalBytes += bytes;
-      entries.push({ cache: name, url: req.url, bytes });
-    }
-  }
-
-  return {
-    supported: true,
-    fileCount: entries.length,
-    totalBytes,
-    entries,
-  };
-}
-
-export async function clearOfflineModelCache() {
-  if (typeof caches === 'undefined') return false;
-  const results = await Promise.all(
-    OFFLINE_MODEL_CACHE_NAMES.map((name) => caches.delete(name)),
-  );
-  return results.some(Boolean);
-}
-
-export async function preloadOfflineAsrModel(config, callbacks = {}) {
-  if (config?.mode === 'sherpa-wasm') {
-    const sherpaMod = await import(chrome.runtime.getURL('vendor/sherpa-runtime/sherpa-loader.js'));
-    return sherpaMod.preloadSherpaModel(config, callbacks);
-  }
-  const loaderMod = await import(chrome.runtime.getURL('vendor/asr-runtime/loader.js'));
-  return loaderMod.preloadOfflineModel(config, callbacks);
-}
-
 /**
- * 1. 本地 WebSocket 流式服务 (Sherpa-ONNX / FunASR 本地桌面引擎，默认免费离线方案)
+ * 1. 本地/局域网 WebSocket 流式服务 (Sherpa-ONNX / FunASR 桌面引擎)
  */
 class LocalWsEngine {
   constructor(config, callbacks) {
@@ -269,8 +220,8 @@ class OpenAiCompatibleVadEngine {
     this.language = (config.language || 'zh').trim();
     this.prompt = buildAsrPrompt('', config.hotwords || '');
     this.callbacks = callbacks;
-    this.isLocal =
-      /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(this.endpoint);
+    this.isLocal = isLocalOrLanUrl(this.endpoint);
+    this.isLoopback = isLoopbackUrl(this.endpoint);
     this.vad = new EnergyVadChunker({
       sampleRate: 16000,
       rmsThreshold: 0.01,
@@ -293,7 +244,7 @@ class OpenAiCompatibleVadEngine {
       throw new Error('当前云端转录模式需要填写 API Key');
     }
     this.startTimeMs = Date.now();
-    const hint = this.isLocal ? '本机 GPU 流式预览 + 自适应 VAD' : 'VAD 实时分段识别';
+    const hint = this.isLocal ? '本机/局域网流式预览 + 自适应 VAD' : 'VAD 实时分段识别';
     this.callbacks.onStatus?.(`${hint}已开启 (${this.model})`);
   }
 
@@ -328,7 +279,7 @@ class OpenAiCompatibleVadEngine {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
 
-    const doFetch = async (targetUrl, useLoopbackSpace = this.isLocal) => {
+    const doFetch = async (targetUrl) => {
       const form = new FormData();
       form.append('file', new Blob([wavBuf], { type: 'audio/wav' }), 'segment.wav');
       if (this.model) form.append('model', this.model);
@@ -336,20 +287,21 @@ class OpenAiCompatibleVadEngine {
       form.append('temperature', '0');
       if (this.prompt) form.append('prompt', this.prompt);
       form.append('response_format', 'json');
+      const addrSpace = getTargetAddressSpace(targetUrl);
       const init = {
         method: 'POST',
         headers,
         body: form,
         signal,
       };
-      if (useLoopbackSpace) {
-        init.targetAddressSpace = 'loopback';
+      if (addrSpace) {
+        init.targetAddressSpace = addrSpace;
       }
       try {
         return await fetch(targetUrl, init);
       } catch (err) {
         if (
-          useLoopbackSpace &&
+          addrSpace &&
           err instanceof TypeError &&
           /targetAddressSpace|enum/i.test(err.message || '')
         ) {
@@ -368,7 +320,7 @@ class OpenAiCompatibleVadEngine {
         throw err;
       }
       if (this.isLocal) {
-        const altEndpoint = getAlternateLoopbackEndpoint(this.endpoint);
+        const altEndpoint = this.isLoopback ? getAlternateLoopbackEndpoint(this.endpoint) : null;
         try {
           if (altEndpoint) {
             resp = await doFetch(altEndpoint);
@@ -383,7 +335,7 @@ class OpenAiCompatibleVadEngine {
           }
           const errMsg = retryErr?.message || String(retryErr);
           throw new Error(
-            `无法连接本机接口 ${this.endpoint} (${errMsg})：请确认 vLLM/本机服务已启动、端口一致且未被系统代理拦截`,
+            `无法连接本机/局域网接口 ${this.endpoint} (${errMsg})：请确认 vLLM/ASR 服务已启动、端口已放行且未被系统代理拦截`,
           );
         }
       } else {
@@ -626,91 +578,21 @@ class DashScopeQwenRealtimeEngine {
   }
 }
 
-/**
- * 4. 浏览器内纯离线 WASM / WebGPU 运行时 (Transformers.js + Whisper)
- */
-class OfflineWasmEngine {
-  constructor(config, callbacks) {
-    this.config = config;
-    this.callbacks = callbacks;
-    this.runtime = null;
-  }
-
-  async start() {
-    let loaderMod;
-    try {
-      loaderMod = await import(chrome.runtime.getURL('vendor/asr-runtime/loader.js'));
-    } catch (err) {
-      throw new Error(
-        `尚未部署浏览器端离线运行时 (vendor/asr-runtime/loader.js): ${err?.message || '加载失败'}`,
-      );
-    }
-    this.callbacks.onStatus?.('正在准备浏览器离线语音模型...');
-    this.runtime = await loaderMod.createOfflineRecognizer(this.config, this.callbacks);
-  }
-
-  pushPcm16(int16Samples) {
-    this.runtime?.pushPcm16(int16Samples);
-  }
-
-  async stop() {
-    if (this.runtime?.dispose) {
-      await this.runtime.dispose();
-    }
-    this.runtime = null;
-  }
-}
-
-/**
- * 5. 浏览器真·流式离线 WASM 运行时 (Sherpa-ONNX OnlineRecognizer, ~300ms 逐字上屏)
- */
-class SherpaWasmStreamingEngine {
-  constructor(config, callbacks) {
-    this.config = config;
-    this.callbacks = callbacks;
-    this.runtime = null;
-  }
-
-  async start() {
-    let sherpaMod;
-    try {
-      sherpaMod = await import(chrome.runtime.getURL('vendor/sherpa-runtime/sherpa-loader.js'));
-    } catch (err) {
-      throw new Error(
-        `尚未部署 Sherpa-ONNX 流式运行时 (vendor/sherpa-runtime/sherpa-loader.js): ${err?.message || '加载失败'}`,
-      );
-    }
-    this.callbacks.onStatus?.('正在准备 Sherpa-ONNX 流式离线模型...');
-    this.runtime = await sherpaMod.createSherpaStreamingRecognizer(this.config, this.callbacks);
-  }
-
-  pushPcm16(int16Samples) {
-    this.runtime?.pushPcm16(int16Samples);
-  }
-
-  async stop() {
-    if (this.runtime?.dispose) {
-      await this.runtime.dispose();
-    }
-    this.runtime = null;
-  }
-}
-
 export function createAsrEngine(config, callbacks) {
-  const mode = config?.mode || 'sherpa-wasm';
+  const rawMode = config?.mode || 'openai-compatible';
+  const mode =
+    rawMode === 'sherpa-wasm' || rawMode === 'offline-wasm'
+      ? 'openai-compatible'
+      : rawMode;
   switch (mode) {
-    case 'sherpa-wasm':
-      return new SherpaWasmStreamingEngine(config, callbacks);
+    case 'openai-compatible':
+      return new OpenAiCompatibleVadEngine(config, callbacks);
     case 'dashscope-qwen-realtime':
       return new DashScopeQwenRealtimeEngine(config, callbacks);
     case 'local-ws':
       return new LocalWsEngine(config, callbacks);
     case 'deepgram-ws':
       return new DeepgramWsEngine(config, callbacks);
-    case 'openai-compatible':
-      return new OpenAiCompatibleVadEngine(config, callbacks);
-    case 'offline-wasm':
-      return new OfflineWasmEngine(config, callbacks);
     default:
       throw new Error(`未知 ASR 引擎模式: ${mode}`);
   }

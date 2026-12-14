@@ -8,15 +8,16 @@ import {
   extractAudioM4aFromUrl,
 } from '../vendor/usst-live-core/media/mp4-audio-extractor.js';
 import {
+  getTargetAddressSpace,
+  isLocalOrLanUrl,
+  isLoopbackUrl,
+} from '../vendor/usst-live-core/protocol/live-constants.js';
+import {
   buildAsrPrompt,
   cleanAsrText,
 } from '../vendor/usst-live-core/subtitle/transcript-sanitizer.js';
 
 const MAX_MEDIA_BYTES = 1.2 * 1024 * 1024 * 1024; // 1.2 GB
-
-function isLoopbackUrl(rawUrl) {
-  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(String(rawUrl || '').trim());
-}
 
 function getAlternateLoopbackEndpoint(endpoint) {
   if (/^http:\/\/localhost(?=[:/]|$)/i.test(endpoint)) {
@@ -139,7 +140,7 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
   const wavBuf = encodeWavFromInt16(segPcm, 16000);
   const headers = state.apiKey ? { Authorization: `Bearer ${state.apiKey}` } : {};
 
-  const doFetchOnce = async (targetUrl, useLoopback) => {
+  const doFetchOnce = async (targetUrl) => {
     const form = new FormData();
     form.append('file', new Blob([wavBuf], { type: 'audio/wav' }), 'segment.wav');
     if (state.model) form.append('model', state.model);
@@ -152,21 +153,22 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
     }
     form.append('response_format', 'json');
 
+    const addrSpace = getTargetAddressSpace(targetUrl);
     const init = {
       method: 'POST',
       headers,
       body: form,
       signal,
     };
-    if (useLoopback) {
-      init.targetAddressSpace = 'loopback';
+    if (addrSpace) {
+      init.targetAddressSpace = addrSpace;
     }
 
     try {
       return await fetch(targetUrl, init);
     } catch (err) {
       if (
-        useLoopback &&
+        addrSpace &&
         err instanceof TypeError &&
         /targetAddressSpace|enum/i.test(err.message || '')
       ) {
@@ -184,13 +186,13 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
       const useLoopback = isLoopbackUrl(state.endpoint);
       let resp;
       try {
-        resp = await doFetchOnce(state.endpoint, useLoopback);
+        resp = await doFetchOnce(state.endpoint);
       } catch (err) {
         if (signal?.aborted || err?.name === 'AbortError') throw err;
         if (useLoopback && err instanceof TypeError) {
           const alt = getAlternateLoopbackEndpoint(state.endpoint);
           if (alt) {
-            resp = await doFetchOnce(alt, true);
+            resp = await doFetchOnce(alt);
             state.endpoint = alt;
           } else {
             throw err;
@@ -225,8 +227,8 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
   }
 
   const msg = lastErr?.message || String(lastErr || '未知网络错误');
-  if (isLoopbackUrl(state.endpoint)) {
-    throw new Error(`无法连接本机接口 ${state.endpoint} (${msg})：请确认 vLLM/本机服务已启动`);
+  if (isLocalOrLanUrl(state.endpoint)) {
+    throw new Error(`无法连接本机/局域网接口 ${state.endpoint} (${msg})：请确认 vLLM/ASR 服务已启动且端口已放行`);
   }
   throw new Error(`请求识别接口失败 ${state.endpoint} (${msg})`);
 }
@@ -234,7 +236,7 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
 async function transcribeWithOpenAiPool({ segments, config, courseTitle = '', signal, onProgress, onCue }) {
   const endpoint = String(config.endpoint || 'http://127.0.0.1:8000/v1/audio/transcriptions').trim();
   const apiKey = String(config.apiKey || '').trim();
-  const isLocal = isLoopbackUrl(endpoint);
+  const isLocal = isLocalOrLanUrl(endpoint);
   if (!isLocal && !apiKey) {
     throw new Error('当前云端 ASR 模式需要填写 API Key');
   }
@@ -305,77 +307,6 @@ async function transcribeWithOpenAiPool({ segments, config, courseTitle = '', si
   return { cues, partialError: fatalError };
 }
 
-async function transcribeWithSherpaWasm({ segments, config, signal, onProgress, onCue }) {
-  const sherpaUrl = chrome.runtime.getURL('vendor/sherpa-runtime/sherpa-loader.js');
-  const sherpaMod = await import(sherpaUrl);
-  const entry = await sherpaMod.loadSherpaRecognizer({
-    model: config.sherpaModel || config.model || 'sherpa-zh-14m',
-    mirrorHost: config.mirrorHost,
-    onStatus(msg) {
-      onProgress?.({ stage: 'transcribe', completed: 0, total: segments.length, etaSec: 0, percent: 0, message: msg });
-    },
-  });
-
-  const { recognizer } = entry;
-  const cues = [];
-  const total = segments.length;
-  const startedAt = Date.now();
-  const tailSilenceSamples = 8000; // 0.5s tail silence for decoder flush
-
-  for (let i = 0; i < total; i++) {
-    if (signal?.aborted) break;
-    const seg = segments[i];
-    const floatBuf = new Float32Array(seg.pcm.length + tailSilenceSamples);
-    for (let s = 0; s < seg.pcm.length; s++) {
-      floatBuf[s] = seg.pcm[s] / 32768;
-    }
-
-    const stream = recognizer.createStream();
-    try {
-      stream.acceptWaveform(16000, floatBuf);
-      if (typeof stream.inputFinished === 'function') {
-        stream.inputFinished();
-      }
-      while (recognizer.isReady(stream)) {
-        recognizer.decode(stream);
-      }
-      const res = recognizer.getResult(stream);
-      const text = String(res?.text || '').trim();
-      if (text) {
-        const cue = {
-          id: i + 1,
-          startMs: seg.startMs,
-          endMs: seg.endMs,
-          text,
-          isFinal: true,
-          source: 'offline-mp4',
-        };
-        cues.push(cue);
-        onCue?.(cue);
-      }
-    } finally {
-      try { stream.free(); } catch {}
-    }
-
-    const completed = i + 1;
-    const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-    const etaSec = Math.round((elapsedSec / completed) * (total - completed));
-    const percent = Math.round((completed / total) * 100);
-    onProgress?.({
-      stage: 'transcribe',
-      completed,
-      total,
-      etaSec,
-      percent,
-      message: `浏览器离线识别中 (${completed}/${total} 段 · ${percent}% · 预计剩余 ${etaSec}s)...`,
-    });
-
-    await new Promise((r) => setTimeout(r, 0));
-  }
-
-  return { cues, partialError: null };
-}
-
 /**
  * 一键对点播 MP4 URL 或本地媒体文件执行精确采样时间轴对齐的离线字幕生成
  */
@@ -388,10 +319,10 @@ export async function transcribeMediaToAlignedCues({
   onProgress,
   onCue,
 }) {
-  const mode = config.mode || 'sherpa-wasm';
-  if (mode !== 'openai-compatible' && mode !== 'sherpa-wasm') {
+  const mode = config.mode || 'openai-compatible';
+  if (mode !== 'openai-compatible') {
     throw new Error(
-      '离线 MP4 对齐字幕当前支持「本机 GPU vLLM / OpenAI 兼容」与「浏览器离线 Sherpa-ONNX」模式，请先在「设置与诊断」切换（推荐本机 vLLM Qwen3-ASR-1.7B）',
+      '离线 MP4 对齐字幕需要「OpenAI 兼容 HTTP 接口」模式（本机/局域网 vLLM Qwen3-ASR、whisper.cpp、硅基流动、Groq 或 OpenAI），请先在「设置与诊断」切换',
     );
   }
 
@@ -479,8 +410,7 @@ export async function transcribeMediaToAlignedCues({
   rawBuffer = null; // 立即释放原始视频/音频缓冲
 
   throwIfAborted(signal);
-  const maxSegmentMs = mode === 'sherpa-wasm' ? 10000 : 12000;
-  const segments = segmentOfflinePcm16(pcm16, { sampleRate: 16000, maxSegmentMs });
+  const segments = segmentOfflinePcm16(pcm16, { sampleRate: 16000, maxSegmentMs: 12000 });
   if (segments.length === 0) {
     throw new Error('未在音轨中检测到有效语音段落');
   }
@@ -493,10 +423,14 @@ export async function transcribeMediaToAlignedCues({
     message: `已完成智能分句：共 ${segments.length} 个语音段（时长 ${Math.round(durationMs / 1000)} 秒），准备识别...`,
   });
 
-  const { cues, partialError } =
-    mode === 'openai-compatible'
-      ? await transcribeWithOpenAiPool({ segments, config, courseTitle, signal, onProgress, onCue })
-      : await transcribeWithSherpaWasm({ segments, config, signal, onProgress, onCue });
+  const { cues, partialError } = await transcribeWithOpenAiPool({
+    segments,
+    config,
+    courseTitle,
+    signal,
+    onProgress,
+    onCue,
+  });
 
   const sortedCues = cues
     .slice()

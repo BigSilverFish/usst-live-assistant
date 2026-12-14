@@ -1,3 +1,4 @@
+import { getTargetAddressSpace, isLocalOrLanUrl } from '../protocol/live-constants.js';
 import { cleanExportTitle } from './transcript-sanitizer.js';
 
 export const USST_FAST_MODEL_ID = 'DeepSeek-V4-Flash';
@@ -76,17 +77,7 @@ export const LLM_PRESETS = [
 ];
 
 export function isLoopbackLlmUrl(rawUrl) {
-  try {
-    const u = new URL(String(rawUrl || '').trim());
-    return (
-      u.hostname === '127.0.0.1' ||
-      u.hostname === 'localhost' ||
-      u.hostname === '[::1]' ||
-      u.hostname === '::1'
-    );
-  } catch {
-    return false;
-  }
+  return isLocalOrLanUrl(rawUrl);
 }
 
 export function normalizeChatCompletionsEndpoint(rawUrl) {
@@ -245,14 +236,15 @@ async function fetchChatCompletion({ endpoint, apiKey, model, messages, maxToken
   };
   if (maxTokens) body.max_tokens = maxTokens;
 
+  const addrSpace = getTargetAddressSpace(normalizedUrl);
   const init = {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
     signal,
   };
-  if (isLocal) {
-    init.targetAddressSpace = 'loopback';
+  if (addrSpace) {
+    init.targetAddressSpace = addrSpace;
   }
 
   let resp;
@@ -260,7 +252,7 @@ async function fetchChatCompletion({ endpoint, apiKey, model, messages, maxToken
     resp = await fetchImpl(normalizedUrl, init);
   } catch (err) {
     if (
-      isLocal &&
+      addrSpace &&
       err instanceof TypeError &&
       /targetAddressSpace|enum/i.test(err.message || '')
     ) {
@@ -329,16 +321,17 @@ export async function fetchLlmModels(config, { fetchImpl = fetch, signal } = {})
   const headers = {};
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
+  const addrSpace = getTargetAddressSpace(modelsUrl);
   const init = { method: 'GET', headers, signal };
-  if (isLocal) {
-    init.targetAddressSpace = 'loopback';
+  if (addrSpace) {
+    init.targetAddressSpace = addrSpace;
   }
   let resp;
   try {
     resp = await fetchImpl(modelsUrl, init);
   } catch (err) {
     if (
-      isLocal &&
+      addrSpace &&
       err instanceof TypeError &&
       /targetAddressSpace|enum/i.test(err.message || '')
     ) {

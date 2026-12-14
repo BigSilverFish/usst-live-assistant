@@ -57,10 +57,6 @@
     "https://ai.usst.edu.cn/*",
     "https://aiapi.usst.edu.cn/*",
     "https://api.deepseek.com/*",
-    "https://hf-mirror.com/*",
-    "https://*.hf-mirror.com/*",
-    "https://huggingface.co/*",
-    "https://*.hf.co/*",
     "http://127.0.0.1/*",
     "http://localhost/*",
     "http://[::1]/*"
@@ -70,7 +66,7 @@
     "http://*/*"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "script-src 'self'; object-src 'self'"
   },
   "content_scripts": [
     {

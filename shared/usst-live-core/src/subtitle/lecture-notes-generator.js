@@ -1,3 +1,4 @@
+import { getTargetAddressSpace } from '../protocol/live-constants.js';
 import { formatClockTime } from './exporters.js';
 import { cleanExportTitle } from './transcript-sanitizer.js';
 import { isLoopbackLlmUrl, normalizeChatCompletionsEndpoint } from './transcript-polisher.js';
@@ -210,6 +211,7 @@ export async function generateLectureNotesWithLlm({
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
+  const addrSpace = getTargetAddressSpace(normalizedUrl);
   const init = {
     method: 'POST',
     headers,
@@ -221,8 +223,8 @@ export async function generateLectureNotesWithLlm({
     }),
     signal,
   };
-  if (isLocal) {
-    init.targetAddressSpace = 'loopback';
+  if (addrSpace) {
+    init.targetAddressSpace = addrSpace;
   }
 
   onProgress?.({ charCount: 0, message: `📝 正在调用 ${model} 提炼结构化讲义...` });
@@ -232,7 +234,7 @@ export async function generateLectureNotesWithLlm({
     resp = await fetchImpl(normalizedUrl, init);
   } catch (err) {
     if (
-      isLocal &&
+      addrSpace &&
       err instanceof TypeError &&
       /targetAddressSpace|enum/i.test(err.message || '')
     ) {
