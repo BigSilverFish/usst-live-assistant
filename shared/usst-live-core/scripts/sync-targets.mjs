@@ -10,8 +10,9 @@ const CORE_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(CORE_ROOT, '../..');
 
 const args = new Set(process.argv.slice(2));
-const syncChrome = args.has('--chrome') || args.size === 0;
-const syncAndroid = args.has('--android');
+const syncAll = args.has('--all');
+const syncChrome = syncAll || args.has('--chrome') || args.size === 0;
+const syncAndroid = syncAll || args.has('--android');
 const generateIcons = args.has('--icons');
 
 function copyDirRecursive(src, dest) {
@@ -168,7 +169,7 @@ if (syncChrome) {
 }
 
 if (syncAndroid) {
-  const androidDir = path.join(REPO_ROOT, 'app', 'src', 'main', 'assets', 'live_core');
+  const androidDir = path.join(REPO_ROOT, 'live-media', 'src', 'main', 'assets', 'live_core');
   fs.mkdirSync(androidDir, { recursive: true });
   fs.copyFileSync(
     path.join(CORE_ROOT, 'src', 'inject', 'main-world-sniffer.js'),

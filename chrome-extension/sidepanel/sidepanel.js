@@ -8,6 +8,14 @@ import {
   formatClockTime,
 } from '../vendor/usst-live-core/subtitle/exporters.js';
 import { TranscriptStore } from '../vendor/usst-live-core/subtitle/transcript-store.js';
+import { generateLectureNotesWithLlm } from '../vendor/usst-live-core/subtitle/lecture-notes-generator.js';
+import {
+  LLM_PRESETS,
+  fetchLlmModels,
+  normalizeChatCompletionsEndpoint,
+  polishCuesWithLlm,
+  testLlmConnection,
+} from '../vendor/usst-live-core/subtitle/transcript-polisher.js';
 import {
   exportDirectMedia,
   exportHlsStream,
@@ -17,6 +25,7 @@ import { transcribeMediaToAlignedCues } from './offline-transcriber.js';
 import { extractAudioM4aFromUrl } from '../vendor/usst-live-core/media/mp4-audio-extractor.js';
 
 const ASR_SETTINGS_KEY = 'usstAsrSettings';
+const LLM_SETTINGS_KEY = 'usst_live_llm_settings_v1';
 const OVERLAY_SETTINGS_KEY = 'usstOverlayOptions';
 const PAGE_SETTINGS_KEY = 'usstPageOptions';
 
@@ -114,6 +123,9 @@ let currentTabState = null;
 let currentCapture = { state: 'idle', tabId: null, mode: null };
 let activeExportAbort = null;
 let activeOfflineSubAbort = null;
+let activePolishAbort = null;
+let activeNotesAbort = null;
+let prePolishCues = null;
 let sidepanelAudioCapture = null;
 let sidepanelRecorder = null;
 
@@ -154,10 +166,13 @@ const el = {
   btnLoadPlatformCaptions: document.getElementById('btnLoadPlatformCaptions'),
   cueCountBadge: document.getElementById('cueCountBadge'),
   inputTranscriptSearch: document.getElementById('inputTranscriptSearch'),
+  btnPolishTranscript: document.getElementById('btnPolishTranscript'),
+  btnRevertPolish: document.getElementById('btnRevertPolish'),
   btnClearTranscript: document.getElementById('btnClearTranscript'),
   interimBox: document.getElementById('interimBox'),
   transcriptList: document.getElementById('transcriptList'),
   exportSubButtons: Array.from(document.querySelectorAll('[data-export-sub]')),
+  btnGenerateNotes: document.getElementById('btnGenerateNotes'),
   selectAsrMode: document.getElementById('selectAsrMode'),
   offlineWasmSection: document.getElementById('offlineWasmSection'),
   remoteAsrFields: document.getElementById('remoteAsrFields'),
@@ -173,10 +188,21 @@ const el = {
   inputAsrModel: document.getElementById('inputAsrModel'),
   inputAsrApiKey: document.getElementById('inputAsrApiKey'),
   selectAsrLanguage: document.getElementById('selectAsrLanguage'),
+  inputAsrHotwords: document.getElementById('inputAsrHotwords'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
   btnTestAsrEndpoint: document.getElementById('btnTestAsrEndpoint'),
   btnClearModelCache: document.getElementById('btnClearModelCache'),
   settingsStatusText: document.getElementById('settingsStatusText'),
+  btnOpenUsstAiLogin: document.getElementById('btnOpenUsstAiLogin'),
+  btnSyncUsstAiKey: document.getElementById('btnSyncUsstAiKey'),
+  selectLlmPreset: document.getElementById('selectLlmPreset'),
+  inputLlmEndpoint: document.getElementById('inputLlmEndpoint'),
+  inputLlmModel: document.getElementById('inputLlmModel'),
+  inputLlmApiKey: document.getElementById('inputLlmApiKey'),
+  inputLlmExtraPrompt: document.getElementById('inputLlmExtraPrompt'),
+  btnSaveLlmSettings: document.getElementById('btnSaveLlmSettings'),
+  btnTestLlmEndpoint: document.getElementById('btnTestLlmEndpoint'),
+  llmSettingsStatusText: document.getElementById('llmSettingsStatusText'),
   btnCopyDiag: document.getElementById('btnCopyDiag'),
   diagOutput: document.getElementById('diagOutput'),
 };
@@ -635,6 +661,7 @@ async function runOfflineAlignedSubtitles({ stream, file } = {}) {
     const result = await transcribeMediaToAlignedCues({
       url: stream?.fullUrl,
       file,
+      courseTitle: currentTabState?.meta?.courseTitle || '',
       config,
       signal: abortController.signal,
       onProgress(p) {
@@ -756,7 +783,12 @@ async function refreshOfflineCacheStatus() {
 }
 
 async function loadSettings() {
-  const stored = await chrome.storage.local.get([ASR_SETTINGS_KEY, OVERLAY_SETTINGS_KEY, PAGE_SETTINGS_KEY]);
+  const stored = await chrome.storage.local.get([
+    ASR_SETTINGS_KEY,
+    LLM_SETTINGS_KEY,
+    OVERLAY_SETTINGS_KEY,
+    PAGE_SETTINGS_KEY,
+  ]);
   const rawAsr = stored[ASR_SETTINGS_KEY] || {};
   const asr = { ...DEFAULT_ASR_SETTINGS, ...rawAsr };
 
@@ -777,6 +809,7 @@ async function loadSettings() {
   el.inputAsrModel.value = asr.model;
   el.inputAsrApiKey.value = asr.apiKey;
   el.selectAsrLanguage.value = asr.language;
+  if (el.inputAsrHotwords) el.inputAsrHotwords.value = asr.hotwords || '';
   syncModeVisibility();
   void refreshOfflineCacheStatus();
 
@@ -787,6 +820,39 @@ async function loadSettings() {
 
   const pageOpts = { removeWatermark: true, ...(stored[PAGE_SETTINGS_KEY] || {}) };
   el.chkRemoveWatermark.checked = pageOpts.removeWatermark !== false;
+
+  const llm = {
+    presetId: 'usst-ai-webui',
+    endpoint: 'https://ai.usst.edu.cn/api/chat/completions',
+    model: 'DeepSeek-V4-Flash',
+    apiKey: '',
+    extraPrompt: '',
+    ...(stored[LLM_SETTINGS_KEY] || {}),
+  };
+  if (el.selectLlmPreset) el.selectLlmPreset.value = llm.presetId || 'usst-ai-webui';
+  if (el.inputLlmEndpoint) el.inputLlmEndpoint.value = llm.endpoint || '';
+  if (el.inputLlmModel) el.inputLlmModel.value = llm.model || '';
+  if (el.inputLlmApiKey) el.inputLlmApiKey.value = llm.apiKey || '';
+  if (el.inputLlmExtraPrompt) el.inputLlmExtraPrompt.value = llm.extraPrompt || '';
+}
+
+function readLlmConfigFromForm() {
+  return {
+    presetId: el.selectLlmPreset?.value || 'usst-ai-webui',
+    endpoint: normalizeChatCompletionsEndpoint(el.inputLlmEndpoint?.value || ''),
+    model: String(el.inputLlmModel?.value || '').trim(),
+    apiKey: String(el.inputLlmApiKey?.value || '').trim(),
+    extraPrompt: String(el.inputLlmExtraPrompt?.value || '').trim(),
+  };
+}
+
+async function saveLlmSettings({ silent = false } = {}) {
+  const cfg = readLlmConfigFromForm();
+  await chrome.storage.local.set({ [LLM_SETTINGS_KEY]: cfg });
+  if (!silent && el.llmSettingsStatusText) {
+    el.llmSettingsStatusText.textContent = 'LLM 配置已保存';
+  }
+  return cfg;
 }
 
 function readAsrConfigFromForm() {
@@ -811,6 +877,7 @@ function readAsrConfigFromForm() {
         : el.inputAsrModel.value.trim(),
     apiKey: el.inputAsrApiKey.value.trim(),
     language: el.selectAsrLanguage.value,
+    hotwords: el.inputAsrHotwords ? el.inputAsrHotwords.value.trim() : '',
   };
 }
 
@@ -1359,6 +1426,8 @@ el.btnLoadPlatformCaptions.addEventListener('click', async () => {
 el.inputTranscriptSearch.addEventListener('input', () => renderTranscript());
 
 el.btnClearTranscript.addEventListener('click', () => {
+  prePolishCues = null;
+  el.btnRevertPolish?.classList.add('hidden');
   store.clear();
   renderTranscript();
   if (currentTabId) {
@@ -1366,8 +1435,167 @@ el.btnClearTranscript.addEventListener('click', () => {
   }
 });
 
+async function syncPolishedCuesToTab(cues, status) {
+  if (!currentTabId || !cues.length) return;
+  const cacheKeys = [];
+  const stream = currentTabState?.streams?.find((s) => !s.likelySilent) || currentTabState?.streams?.[0];
+  if (stream?.fullUrl) {
+    cacheKeys.push(`stream:${String(stream.fullUrl).split('?')[0]}`);
+  }
+  await chrome.runtime.sendMessage({
+    type: 'SET_ALIGNED_SUBTITLES',
+    tabId: currentTabId,
+    cues,
+    autoPlay: true,
+    cacheKey: cacheKeys,
+    status,
+  }).catch(() => {});
+}
+
+el.btnPolishTranscript?.addEventListener('click', async () => {
+  if (activePolishAbort) {
+    activePolishAbort.abort();
+    return;
+  }
+  const { cues } = store.getState();
+  if (!cues || cues.length === 0) {
+    el.asrStatusText.textContent = '请先生成、导入或加载字幕后再使用 AI 润色';
+    return;
+  }
+  const llmCfg = await saveLlmSettings({ silent: true });
+  if (!llmCfg.endpoint) {
+    el.asrStatusText.textContent = '请先在「设置与诊断」填写 LLM 服务地址';
+    switchTab('settings');
+    return;
+  }
+  const granted = await ensureEndpointHostPermission(llmCfg.endpoint);
+  if (!granted) {
+    el.asrStatusText.textContent = `未授予 ${llmCfg.endpoint} 访问权限`;
+    return;
+  }
+
+  if (!prePolishCues) {
+    prePolishCues = cues.map((c) => ({ ...c }));
+  }
+  const controller = new AbortController();
+  activePolishAbort = controller;
+  el.btnPolishTranscript.textContent = '停止润色';
+  el.btnRevertPolish?.classList.add('hidden');
+
+  try {
+    const asrCfg = readAsrConfigFromForm();
+    const res = await polishCuesWithLlm({
+      cues,
+      config: llmCfg,
+      courseTitle: currentTabState?.meta?.courseTitle || '',
+      hotwords: asrCfg.hotwords || '',
+      signal: controller.signal,
+      onPartialCues(partial) {
+        store.loadPlatformCues(partial);
+        renderTranscript();
+      },
+      onProgress(p) {
+        el.asrStatusText.textContent = p.message || 'AI 润色中...';
+      },
+    });
+    store.loadPlatformCues(res.cues);
+    renderTranscript();
+    el.btnRevertPolish?.classList.remove('hidden');
+    await syncPolishedCuesToTab(res.cues, `AI 润色已完成（共 ${res.cues.length} 句）`);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      el.asrStatusText.textContent = '已停止 AI 润色';
+    } else {
+      el.asrStatusText.textContent = `AI 润色失败：${err?.message || String(err)}`;
+    }
+    if (prePolishCues) el.btnRevertPolish?.classList.remove('hidden');
+  } finally {
+    if (activePolishAbort === controller) {
+      activePolishAbort = null;
+      el.btnPolishTranscript.textContent = '✨ AI 润色';
+    }
+  }
+});
+
+el.btnRevertPolish?.addEventListener('click', async () => {
+  if (!prePolishCues || prePolishCues.length === 0) return;
+  const restored = prePolishCues.map((c) => ({ ...c }));
+  prePolishCues = null;
+  store.loadPlatformCues(restored);
+  renderTranscript();
+  el.btnRevertPolish.classList.add('hidden');
+  el.asrStatusText.textContent = `已还原润色前原文（${restored.length} 句）`;
+  await syncPolishedCuesToTab(restored, `已还原润色前原文（共 ${restored.length} 句）`);
+});
+
 el.exportSubButtons.forEach((btn) => {
   btn.addEventListener('click', () => exportSubtitles(btn.dataset.exportSub));
+});
+
+el.btnGenerateNotes?.addEventListener('click', async () => {
+  if (activeNotesAbort) {
+    activeNotesAbort.abort();
+    return;
+  }
+  const { cues } = store.getState();
+  if (!cues || cues.length === 0) {
+    el.asrStatusText.textContent = '请先生成、导入或加载逐字稿后再生成课堂讲义';
+    return;
+  }
+  const llmCfg = await saveLlmSettings({ silent: true });
+  if (!llmCfg.endpoint) {
+    el.asrStatusText.textContent = '请先在「设置与诊断」填写 LLM 服务地址';
+    switchTab('settings');
+    return;
+  }
+  const granted = await ensureEndpointHostPermission(llmCfg.endpoint);
+  if (!granted) {
+    el.asrStatusText.textContent = `未授予 ${llmCfg.endpoint} 访问权限`;
+    return;
+  }
+
+  const controller = new AbortController();
+  activeNotesAbort = controller;
+  el.btnGenerateNotes.textContent = '停止生成讲义';
+
+  try {
+    const asrCfg = readAsrConfigFromForm();
+    const lastEndMs = cues[cues.length - 1]?.endMs || 0;
+    const result = await generateLectureNotesWithLlm({
+      cues,
+      config: llmCfg,
+      meta: {
+        courseTitle: currentTabState?.meta?.courseTitle || currentTabState?.meta?.documentTitle || '',
+        teacher: currentTabState?.meta?.teacher || '',
+        classroom: currentTabState?.meta?.classroom || '',
+        duration: lastEndMs > 0 ? formatClockTime(lastEndMs) : '',
+      },
+      hotwords: asrCfg.hotwords || '',
+      signal: controller.signal,
+      onProgress(p) {
+        el.asrStatusText.textContent = p.message || '正在生成课堂讲义...';
+      },
+    });
+
+    const blob = new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const filename = `${getCourseBaseName()}_课堂讲义.md`;
+    chrome.downloads.download({ url, filename, saveAs: true }).finally(() => {
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    });
+    el.asrStatusText.textContent = `课堂讲义已生成 (${result.charCount} 字)，正在保存 ${filename}`;
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      el.asrStatusText.textContent = '已停止生成课堂讲义';
+    } else {
+      el.asrStatusText.textContent = `生成课堂讲义失败：${err?.message || String(err)}`;
+    }
+  } finally {
+    if (activeNotesAbort === controller) {
+      activeNotesAbort = null;
+      el.btnGenerateNotes.textContent = '📝 生成讲义 .MD';
+    }
+  }
 });
 
 el.selectAsrMode.addEventListener('change', () => {
@@ -1642,6 +1870,147 @@ el.btnClearModelCache.addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'CLEAR_OFFLINE_CACHE' }).catch(() => {});
   el.settingsStatusText.textContent = '已清理离线模型缓存';
   await refreshOfflineCacheStatus();
+});
+
+el.selectLlmPreset?.addEventListener('change', () => {
+  const preset = LLM_PRESETS.find((p) => p.id === el.selectLlmPreset.value);
+  if (!preset) return;
+  el.inputLlmEndpoint.value = preset.endpoint;
+  el.inputLlmModel.value = preset.model;
+  void saveLlmSettings({ silent: true });
+});
+
+el.btnOpenUsstAiLogin?.addEventListener('click', () => {
+  chrome.tabs.create({ url: 'https://ai.usst.edu.cn/' });
+  if (el.llmSettingsStatusText) {
+    el.llmSettingsStatusText.textContent = '已打开 ai.usst.edu.cn，登录完成后切回点击「2. 自动同步我的 Key」';
+  }
+});
+
+function maskKeyForDisplay(key) {
+  const s = String(key || '').trim();
+  if (s.length <= 10) return '****';
+  return `${s.slice(0, 6)}...${s.slice(-4)}`;
+}
+
+el.btnSyncUsstAiKey?.addEventListener('click', async () => {
+  if (!el.btnSyncUsstAiKey) return;
+  el.btnSyncUsstAiKey.disabled = true;
+  el.llmSettingsStatusText.textContent = '正在从 ai.usst.edu.cn 读取个人 API Key...';
+  try {
+    const tabs = await chrome.tabs.query({ url: 'https://ai.usst.edu.cn/*' });
+    if (!tabs.length || !tabs[0]?.id) {
+      await chrome.tabs.create({ url: 'https://ai.usst.edu.cn/' });
+      el.llmSettingsStatusText.textContent = '未检测到已打开的 ai.usst.edu.cn 页面，已为你打开，请登录后再点「自动同步我的 Key」';
+      return;
+    }
+
+    const granted = await ensureEndpointHostPermission('https://ai.usst.edu.cn/');
+    if (!granted) {
+      el.llmSettingsStatusText.textContent = '未授予 ai.usst.edu.cn 访问权限，无法读取 Key';
+      return;
+    }
+
+    const tabId = tabs[0].id;
+    const execRead = async (createIfMissing) => {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: async (shouldCreate) => {
+          const jwt = localStorage.getItem('token');
+          if (!jwt) return { ok: false, notLoggedIn: true };
+          const headers = { Authorization: `Bearer ${jwt}` };
+          const getResp = await fetch('/api/v1/auths/api_key', { headers });
+          if (!getResp.ok) {
+            return { ok: false, error: `读取接口返回 HTTP ${getResp.status}` };
+          }
+          const getData = await getResp.json().catch(() => ({}));
+          let apiKey = getData?.api_key || '';
+          if (!apiKey && shouldCreate) {
+            const postResp = await fetch('/api/v1/auths/api_key', { method: 'POST', headers });
+            if (!postResp.ok) {
+              return { ok: false, error: `创建 Key 失败 HTTP ${postResp.status}` };
+            }
+            const postData = await postResp.json().catch(() => ({}));
+            apiKey = postData?.api_key || '';
+          }
+          if (!apiKey) return { ok: true, needsCreate: true };
+          return { ok: true, apiKey };
+        },
+        args: [createIfMissing],
+      });
+      return results?.[0]?.result || { ok: false, error: '无法读取页面上下文' };
+    };
+
+    let res = await execRead(false);
+    if (res.notLoggedIn) {
+      await chrome.tabs.update(tabId, { active: true });
+      el.llmSettingsStatusText.textContent = '检测到页面尚未登录，请先在打开的页面完成登录再点击同步';
+      return;
+    }
+    if (res.ok && res.needsCreate) {
+      const confirmed = window.confirm('你的 ai.usst.edu.cn 账号尚未创建个人 API Key，是否立即一键创建？');
+      if (!confirmed) {
+        el.llmSettingsStatusText.textContent = '已取消创建 API Key';
+        return;
+      }
+      res = await execRead(true);
+    }
+    if (!res.ok || !res.apiKey) {
+      el.llmSettingsStatusText.textContent = `✘ 同步失败：${res.error || '未获取到有效 Key'}`;
+      return;
+    }
+
+    const usstPreset = LLM_PRESETS[0];
+    el.selectLlmPreset.value = usstPreset.id;
+    el.inputLlmEndpoint.value = usstPreset.endpoint;
+    el.inputLlmApiKey.value = res.apiKey;
+
+    const models = await fetchLlmModels({ endpoint: usstPreset.endpoint, apiKey: res.apiKey }).catch(() => []);
+    const chosenModel = models.includes('DeepSeek-V4-Flash')
+      ? 'DeepSeek-V4-Flash'
+      : (models[0] || usstPreset.model);
+    el.inputLlmModel.value = chosenModel;
+    await saveLlmSettings({ silent: true });
+
+    const modelNote = models.length > 0 ? `，可用 ${models.length} 个模型（已选 ${chosenModel}）` : `（已选 ${chosenModel}）`;
+    el.llmSettingsStatusText.textContent = `✔ 已自动同步上理免费 Key (${maskKeyForDisplay(res.apiKey)})${modelNote}`;
+  } catch (err) {
+    el.llmSettingsStatusText.textContent = `✘ 自动同步失败：${err?.message || String(err)}`;
+  } finally {
+    el.btnSyncUsstAiKey.disabled = false;
+  }
+});
+
+el.btnSaveLlmSettings?.addEventListener('click', async () => {
+  const cfg = readLlmConfigFromForm();
+  if (cfg.endpoint) {
+    await ensureEndpointHostPermission(cfg.endpoint);
+  }
+  await saveLlmSettings();
+});
+
+el.btnTestLlmEndpoint?.addEventListener('click', async () => {
+  const cfg = readLlmConfigFromForm();
+  if (!cfg.endpoint) {
+    el.llmSettingsStatusText.textContent = '请输入 LLM Endpoint 地址';
+    return;
+  }
+  const granted = await ensureEndpointHostPermission(cfg.endpoint);
+  if (!granted) {
+    el.llmSettingsStatusText.textContent = `测试终止：未授予 ${cfg.endpoint} 域名访问权限`;
+    return;
+  }
+  await saveLlmSettings({ silent: true });
+  el.btnTestLlmEndpoint.disabled = true;
+  el.llmSettingsStatusText.textContent = '正在测试 LLM 连接...';
+  try {
+    const res = await testLlmConnection(cfg, { signal: AbortSignal.timeout(15000) });
+    el.llmSettingsStatusText.textContent = `✔ LLM 连通成功：${res.preview}`;
+  } catch (err) {
+    el.llmSettingsStatusText.textContent = `✘ 测试失败：${err?.message || String(err)}`;
+  } finally {
+    el.btnTestLlmEndpoint.disabled = false;
+  }
 });
 
 el.btnCopyDiag.addEventListener('click', async () => {

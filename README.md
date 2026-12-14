@@ -7,7 +7,7 @@
 ## 核心功能
 
 1. **多机位录播与直播导出**
-   - 自动嗅探 `MP4`、`HLS (.m3u8)`、`HTTP-FLV` 与多机位课程流（PPT 大屏采集卡、教师全景/特写、电子白板、合成通道）。
+   - 自动嗅探 `MP4`、`HLS (.m3u8)`、`HTTP-FLV` 与多机位课程流（PPT 大屏采集卡、教师全景/特写、电子白板、合成通道），支持课程选集识别切换与 SPA 路由变化自动刷新流缓存。
    - HLS 分片并发拉取 + `AES-128` 解密 + `showSaveFilePicker` 流式写盘，避免长课程内存溢出。
    - 支持直播 HTTP-FLV 边看边录与标签页音视频录制兜底。
 
@@ -28,7 +28,11 @@
      - **阿里云百炼 `qwen3-asr-flash-realtime`**：300ms 真流式低延迟。
      - 兼容本机 `whisper.cpp`、Sherpa-ONNX WebSocket、硅基流动 (`SenseVoiceSmall`)、Groq、OpenAI 与 Deepgram。
 
-5. **后台常驻与观看增强**
+5. **AI 字幕润色 & 一键生成课堂讲义（支持免费校内平台）**
+   - 侧边栏支持 **「✨ AI 润色 / 还原原文」**、课程专业热词上下文提示与 ASR 重复幻觉/噪音清洗。
+   - 内置 **上理免费大模型平台 (`ai.usst.edu.cn`) 一键同步 API Key**，支持 **「📝 生成讲义 .MD」**，自动提炼带 `[MM:SS]` 时间锚点与 LaTeX 公式的结构化课堂讲义（亦兼容 `aiapi.usst.edu.cn`、DeepSeek、阿里云百炼、硅基流动、OpenAI 及本机 Ollama / vLLM）。
+
+6. **后台常驻与观看增强**
    - 关闭侧边栏仍可持续出字幕；支持课程页快捷键 **`Alt + Shift + S`** 与 **右键 →「USST 实时字幕：开启 / 停止（后台常驻）」**。
    - 内置全屏窗口自动同步与默认开启的可逆页面去水印。
 
@@ -62,11 +66,16 @@ npm run validate
 
 校验通过后，在 Chrome 的 `chrome://extensions/` 中打开 **开发者模式** → **加载已解压的扩展程序** → 选择仓库内的 `chrome-extension/` 目录。
 
-如需本地生成可分发的 Release ZIP 包（自动排除 `node_modules/` 与开发脚本，包含完整本地 WASM 运行时）：
+如需本地生成可分发的 Release ZIP 包（自动排除 `node_modules/` 与开发脚本）：
 
 ```bash
+# 完整版（含本地 Sherpa-ONNX / Whisper WASM 离线引擎）
 npm run pack
 # 输出：dist/usst-live-assistant-v0.1.0.zip
+
+# 精简本体源码版（不含第三方 ~94MB WASM，适合仅用在线/局域网/本机 vLLM 接口）
+npm run pack:lite
+# 输出：dist/usst-live-assistant-v0.1.0-lite.zip (~98 KB)
 ```
 
 ---

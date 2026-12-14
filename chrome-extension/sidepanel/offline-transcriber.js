@@ -7,6 +7,10 @@ import {
   extractAudioM4aFromFile,
   extractAudioM4aFromUrl,
 } from '../vendor/usst-live-core/media/mp4-audio-extractor.js';
+import {
+  buildAsrPrompt,
+  cleanAsrText,
+} from '../vendor/usst-live-core/subtitle/transcript-sanitizer.js';
 
 const MAX_MEDIA_BYTES = 1.2 * 1024 * 1024 * 1024; // 1.2 GB
 
@@ -142,6 +146,10 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
     if (state.language && state.language !== 'auto') {
       form.append('language', state.language.split('-')[0]);
     }
+    form.append('temperature', '0');
+    if (state.prompt) {
+      form.append('prompt', state.prompt);
+    }
     form.append('response_format', 'json');
 
     const init = {
@@ -223,7 +231,7 @@ async function postSegmentOpenAiCompatible(segPcm, state, signal) {
   throw new Error(`请求识别接口失败 ${state.endpoint} (${msg})`);
 }
 
-async function transcribeWithOpenAiPool({ segments, config, signal, onProgress, onCue }) {
+async function transcribeWithOpenAiPool({ segments, config, courseTitle = '', signal, onProgress, onCue }) {
   const endpoint = String(config.endpoint || 'http://127.0.0.1:8000/v1/audio/transcriptions').trim();
   const apiKey = String(config.apiKey || '').trim();
   const isLocal = isLoopbackUrl(endpoint);
@@ -236,6 +244,7 @@ async function transcribeWithOpenAiPool({ segments, config, signal, onProgress, 
     apiKey,
     model: String(config.model || 'Qwen/Qwen3-ASR-1.7B').trim(),
     language: String(config.language || 'zh-CN').trim(),
+    prompt: buildAsrPrompt(courseTitle, config.hotwords || ''),
   };
 
   const cues = [];
@@ -254,7 +263,8 @@ async function transcribeWithOpenAiPool({ segments, config, signal, onProgress, 
 
       const seg = segments[idx];
       try {
-        const text = await postSegmentOpenAiCompatible(seg.pcm, sharedState, signal);
+        const rawText = await postSegmentOpenAiCompatible(seg.pcm, sharedState, signal);
+        const text = cleanAsrText(rawText, seg.endMs - seg.startMs, sharedState.prompt);
         completed++;
         if (text) {
           const cue = {
@@ -372,6 +382,7 @@ async function transcribeWithSherpaWasm({ segments, config, signal, onProgress, 
 export async function transcribeMediaToAlignedCues({
   url,
   file,
+  courseTitle = '',
   config = {},
   signal,
   onProgress,
@@ -484,7 +495,7 @@ export async function transcribeMediaToAlignedCues({
 
   const { cues, partialError } =
     mode === 'openai-compatible'
-      ? await transcribeWithOpenAiPool({ segments, config, signal, onProgress, onCue })
+      ? await transcribeWithOpenAiPool({ segments, config, courseTitle, signal, onProgress, onCue })
       : await transcribeWithSherpaWasm({ segments, config, signal, onProgress, onCue });
 
   const sortedCues = cues

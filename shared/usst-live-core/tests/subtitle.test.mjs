@@ -14,6 +14,11 @@ import {
   formatClockTime,
   formatSrtTimestamp,
 } from '../src/subtitle/exporters.js';
+import {
+  buildAsrPrompt,
+  cleanAsrText,
+  cleanExportTitle,
+} from '../src/subtitle/transcript-sanitizer.js';
 
 test('TranscriptStore manages interim, dedup, time lookup, and search', () => {
   const store = new TranscriptStore();
@@ -87,4 +92,43 @@ test('findCueAtTime, parseClockStringToMs, and parsePlayerTimePair handle timed 
     durationMs: 3000000,
   });
   assert.equal(parsePlayerTimePair('55:00 / 50:00'), null);
+});
+
+test('cleanAsrText removes repetition loops, short noise fillers, and preserves normal speech & numbers', () => {
+  assert.equal(cleanAsrText('砰！'.repeat(120), 4000), '');
+  assert.equal(cleanAsrText('今天讲图像缩放，砰！砰！砰！砰！砰！', 3500), '今天讲图像缩放');
+  assert.equal(cleanAsrText('嗯。', 800), '');
+  assert.equal(cleanAsrText('啊！', 1200), '');
+  assert.equal(cleanAsrText('对。', 900), '对。');
+  assert.equal(cleanAsrText('这个像素值是10000。', 2000), '这个像素值是10000。');
+});
+
+test('cleanExportTitle, buildAsrPrompt, and cleanAsrText prompt-echo guard behave accurately', () => {
+  assert.equal(cleanExportTitle('资源管理'), '');
+  assert.equal(cleanExportTitle('课程点播列表 - 资源管理'), '');
+  assert.equal(cleanExportTitle('数字图像处理A'), '数字图像处理A');
+  assert.equal(
+    buildAsrPrompt('数字图像处理A', '零行零列，原图,缩放'),
+    '数字图像处理A，零行零列，原图，缩放',
+  );
+  // Prompt echo suppression & legacy echo cleanup (including course-code suffix stripped stem & multi-filler noise)
+  assert.equal(cleanAsrText('课程：数字图像处理A。', 1200, '数字图像处理A'), '');
+  assert.equal(cleanAsrText('数字图像处理A。', 1500, '数字图像处理A，缩放，插值'), '');
+  assert.equal(cleanAsrText('数字图像处理。', 5200, '数字图像处理A，缩放'), '');
+  assert.equal(cleanAsrText('缩放。插值。', 1200, '数字图像处理A，缩放，插值'), '');
+  assert.equal(cleanAsrText('啊，哎。', 3200, '数字图像处理A'), '');
+  assert.equal(cleanAsrText('嗯。', 4200, '数字图像处理A'), '');
+  assert.equal(cleanAsrText('对。', 900, '数字图像处理A'), '对。');
+  // Preserve genuine lecture sentences containing course name
+  assert.equal(
+    cleanAsrText('虽然我们处在数字图像处理里面，但其实是线性代数。', 4200, '数字图像处理A'),
+    '虽然我们处在数字图像处理里面，但其实是线性代数。',
+  );
+  // Strip leaked prompt prefix followed by genuine speech
+  assert.equal(
+    cleanAsrText('数字图像处理A，今天我们来看矩阵平移关系。', 3500, '数字图像处理A'),
+    '今天我们来看矩阵平移关系。',
+  );
+  const md = exportToMarkdown([{ id: 1, startMs: 0, endMs: 1000, text: '你好' }], { title: '资源管理' });
+  assert.match(md, /^# 课程逐字稿笔记/);
 });

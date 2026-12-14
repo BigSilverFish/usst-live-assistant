@@ -2,6 +2,8 @@
  * 字幕与课堂文稿导出工具：SRT / WebVTT / TXT / Markdown
  */
 
+import { cleanExportTitle } from './transcript-sanitizer.js';
+
 function splitMs(ms) {
   const safe = Math.max(0, Math.round(Number(ms) || 0));
   const hours = Math.floor(safe / 3600000);
@@ -63,7 +65,8 @@ export function exportToVtt(cues) {
 
 export function exportToTxt(cues, meta = {}) {
   const lines = [];
-  if (meta.title) lines.push(`课程: ${meta.title}`);
+  const safeTitle = cleanExportTitle(meta.title);
+  if (safeTitle) lines.push(`课程: ${safeTitle}`);
   if (meta.teacher) lines.push(`教师: ${meta.teacher}`);
   if (meta.exportedAt) lines.push(`导出时间: ${meta.exportedAt}`);
   if (lines.length > 0) lines.push('');
@@ -77,7 +80,8 @@ export function exportToTxt(cues, meta = {}) {
 }
 
 export function exportToMarkdown(cues, meta = {}) {
-  const lines = [`# ${meta.title || '课程逐字稿笔记'}`];
+  const safeTitle = cleanExportTitle(meta.title) || '课程逐字稿笔记';
+  const lines = [`# ${safeTitle}`];
   const metaParts = [];
   if (meta.teacher) metaParts.push(`**授课教师**: ${meta.teacher}`);
   if (meta.classroom) metaParts.push(`**教室**: ${meta.classroom}`);

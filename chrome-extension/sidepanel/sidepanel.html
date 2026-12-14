@@ -112,6 +112,8 @@
           </div>
           <div class="search-row">
             <input id="inputTranscriptSearch" type="search" placeholder="搜索字幕关键词（点击条目可跳转视频）...">
+            <button id="btnPolishTranscript" type="button" class="btn btn-primary btn-sm">✨ AI 润色</button>
+            <button id="btnRevertPolish" type="button" class="btn btn-secondary btn-sm hidden">还原原文</button>
             <button id="btnClearTranscript" type="button" class="btn btn-secondary btn-sm">清空</button>
           </div>
           <div id="interimBox" class="interim-box hidden"></div>
@@ -120,7 +122,8 @@
             <button type="button" class="btn btn-secondary btn-sm" data-export-sub="srt">导出 SRT</button>
             <button type="button" class="btn btn-secondary btn-sm" data-export-sub="vtt">导出 VTT</button>
             <button type="button" class="btn btn-secondary btn-sm" data-export-sub="txt">导出 TXT</button>
-            <button type="button" class="btn btn-primary btn-sm" data-export-sub="md">导出 Markdown 笔记</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-export-sub="md">导出逐字稿 .MD</button>
+            <button id="btnGenerateNotes" type="button" class="btn btn-primary btn-sm">📝 生成讲义 .MD</button>
           </div>
         </div>
       </section>
@@ -215,6 +218,11 @@
                 <option value="auto">自动/中英混杂 (auto)</option>
               </select>
             </label>
+
+            <label class="field">
+              <span>专业热词 / 上下文提示词（选填，逗号分隔，可显著减少同音错字）</span>
+              <input id="inputAsrHotwords" type="text" placeholder="如：零行零列,原图,缩放,插值,最近邻法">
+            </label>
           </div>
           <div class="btn-row">
             <button id="btnSaveSettings" type="button" class="btn btn-primary">保存配置</button>
@@ -222,6 +230,53 @@
             <button id="btnClearModelCache" type="button" class="btn btn-secondary">清理离线缓存</button>
           </div>
           <p id="settingsStatusText" class="status-text" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>AI 大模型配置 (支持免费校内平台)</h2>
+          </div>
+          <p class="helper-text">默认推荐上海理工大学免费大模型平台 (ai.usst.edu.cn · 262k 上下文)，登录后可一键读取预置 API Key。</p>
+          <div class="btn-row">
+            <button id="btnOpenUsstAiLogin" type="button" class="btn btn-secondary btn-sm">1. 打开 ai.usst.edu.cn 登录</button>
+            <button id="btnSyncUsstAiKey" type="button" class="btn btn-primary btn-sm">2. 自动同步我的 Key</button>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>LLM 预设</span>
+              <select id="selectLlmPreset">
+                <option value="usst-ai-webui">🏫 上理免费大模型平台 (ai.usst.edu.cn · 推荐)</option>
+                <option value="usst-aiapi">🏫 上理开发者 API 网关 (aiapi.usst.edu.cn · 100万初始额度)</option>
+                <option value="deepseek">DeepSeek (deepseek-chat)</option>
+                <option value="dashscope-qwen">阿里云百炼 Qwen-Plus</option>
+                <option value="siliconflow-qwen">硅基流动 Qwen2.5-7B-Instruct</option>
+                <option value="openai">OpenAI GPT-4o mini</option>
+                <option value="local-ollama">本机 Ollama (127.0.0.1:11434)</option>
+                <option value="local-vllm">本机/局域网 vLLM (127.0.0.1:8001)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Chat Completions 地址 (Endpoint)</span>
+              <input id="inputLlmEndpoint" type="text" placeholder="https://api.deepseek.com/v1/chat/completions">
+            </label>
+            <label class="field">
+              <span>模型名称 (Model)</span>
+              <input id="inputLlmModel" type="text" placeholder="deepseek-chat">
+            </label>
+            <label class="field">
+              <span>API Key（本机 Ollama/vLLM 可留空）</span>
+              <input id="inputLlmApiKey" type="password" placeholder="sk-... 或留空">
+            </label>
+            <label class="field">
+              <span>润色补充要求（选填）</span>
+              <input id="inputLlmExtraPrompt" type="text" placeholder="如：保留数学公式字母，纠正图像处理术语">
+            </label>
+          </div>
+          <div class="btn-row">
+            <button id="btnSaveLlmSettings" type="button" class="btn btn-primary">保存 LLM</button>
+            <button id="btnTestLlmEndpoint" type="button" class="btn btn-secondary">测试 LLM</button>
+          </div>
+          <p id="llmSettingsStatusText" class="status-text" role="status" aria-live="polite"></p>
         </div>
 
         <div class="card">

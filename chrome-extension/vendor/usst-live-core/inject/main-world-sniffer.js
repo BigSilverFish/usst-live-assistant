@@ -23,6 +23,9 @@
     clockWatchTimer: null,
     clockDomListenersBound: false,
     seenUrls: new Set(),
+    perfEntryCursor: 0,
+    lastEpisodesJson: '',
+    lastHref: window.location.href || '',
     jwtTokenPreview: null,
     detectedVod: false,
     detectedLive: false,
@@ -182,6 +185,11 @@
     return null;
   }
 
+  window.__usst_read_player_clock = function () {
+    var clk = readPlayerPlaybackClock();
+    return clk ? JSON.stringify(clk) : '';
+  };
+
   function emitPlaybackClockTick() {
     if (!state.clockWatchEnabled) return;
     var clk = readPlayerPlaybackClock();
@@ -231,10 +239,21 @@
     var titleEl =
       document.querySelector('.vod-item-title') ||
       document.querySelector('.live-item-title') ||
+      document.querySelector('.title-box-left') ||
+      document.querySelector('.video-title') ||
       document.querySelector('.course-name') ||
       document.querySelector('.course-title') ||
+      document.querySelector('.van-nav-bar__title') ||
       document.querySelector('h1');
+    var placeholderRe = /^(智慧教学|资源管理|课程直播列表.*|课程点播列表.*|课程点播|直播|点播)$/i;
     var domTitle = titleEl && titleEl.innerText ? titleEl.innerText.trim() : '';
+    if (placeholderRe.test(domTitle)) {
+      domTitle = '';
+    }
+    var docTitle = (document.title || '').trim();
+    if (placeholderRe.test(docTitle)) {
+      docTitle = '';
+    }
     var hash = window.location.hash || '';
     var href = window.location.href || '';
     var pathname = window.location.pathname || '';
@@ -264,8 +283,8 @@
       isTopFrame: window === window.top,
       url: href,
       hash: hash,
-      documentTitle: document.title || '',
-      courseTitle: domTitle || document.title || '',
+      documentTitle: docTitle,
+      courseTitle: domTitle || docTitle,
       mode: mode,
       videoCount: videos.length,
       currentTime: primary ? Number(primary.currentTime || 0) : 0,
@@ -672,7 +691,7 @@
 
     try {
       var entries = performance.getEntriesByType('resource') || [];
-      for (var r = 0; r < entries.length; r++) {
+      for (var r = state.perfEntryCursor; r < entries.length; r++) {
         var name = entries[r].name || '';
         var rKind = classifyUrl(name, '');
         if (rKind === 'mp4' || rKind === 'hls' || rKind === 'flv' || rKind === 'vtt' || rKind === 'srt' || rKind === 'audio') {
@@ -690,6 +709,44 @@
           });
         }
       }
+    } catch (_) {}
+    scanEpisodes();
+    notifyRouteChangeIfNeeded();
+  }
+
+  function collectEpisodeCards() {
+    var popup = document.querySelector('.selection-more');
+    var cards = popup ? Array.from(popup.querySelectorAll('.selection-card')) : [];
+    if (cards.length === 0) {
+      cards = Array.from(document.querySelectorAll('.selection-card'));
+    }
+    return cards;
+  }
+
+  function scanEpisodes() {
+    try {
+      var cards = collectEpisodeCards();
+      var list = [];
+      for (var i = 0; i < cards.length; i++) {
+        var c = cards[i];
+        var rawText = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!rawText) continue;
+        var cls = typeof c.className === 'string' ? c.className : '';
+        var isActive = /active|selected|current|\bcur\b/i.test(cls) || c.getAttribute('aria-selected') === 'true';
+        list.push({ index: i, title: rawText, isActive: isActive });
+      }
+      var serialized = JSON.stringify(list);
+      if (serialized !== state.lastEpisodesJson) {
+        state.lastEpisodesJson = serialized;
+        emit('EPISODES_UPDATED', { episodes: list });
+      }
+    } catch (_) {}
+  }
+
+  function resetStreamsForSwitch() {
+    state.seenUrls.clear();
+    try {
+      state.perfEntryCursor = (performance.getEntriesByType('resource') || []).length;
     } catch (_) {}
   }
 
@@ -793,6 +850,7 @@
       });
       perfObserver.observe({ type: 'resource', buffered: true });
     } catch (_) {}
+    scanEpisodes();
   }
 
   function inspectMediaTarget(e) {
@@ -855,15 +913,67 @@
       syncLiveNow();
     } else if (msg.type === 'SET_TIMED_CLOCK_WATCH') {
       setTimedClockWatch(Boolean(payload.enabled));
+    } else if (msg.type === 'SELECT_EPISODE') {
+      var targetIdx = Number(payload.index);
+      resetStreamsForSwitch();
+      getAllVideos().forEach(function (v) { try { v.pause(); } catch (_) {} });
+      var cards = collectEpisodeCards();
+      var card = Number.isFinite(targetIdx) ? cards[targetIdx] : null;
+      if (card && typeof card.click === 'function') {
+        card.click();
+      } else {
+        var moreBtn = document.querySelector('.title-box-right');
+        if (moreBtn && typeof moreBtn.click === 'function') {
+          moreBtn.click();
+          setTimeout(function () {
+            var expanded = collectEpisodeCards();
+            if (expanded[targetIdx] && typeof expanded[targetIdx].click === 'function') {
+              expanded[targetIdx].click();
+            }
+          }, 250);
+        }
+      }
+      setTimeout(function () {
+        scanDomAndPerformance();
+        emit('STATE_SNAPSHOT', readPageMeta());
+      }, 650);
     }
   });
 
-  window.addEventListener('hashchange', function () {
-    setTimeout(function () {
-      scanDomAndPerformance();
-      emit('STATE_SNAPSHOT', readPageMeta());
-    }, 400);
-  });
+  function notifyRouteChangeIfNeeded() {
+    var curHref = window.location.href || '';
+    if (!curHref || curHref === state.lastHref) return false;
+    state.lastHref = curHref;
+    resetStreamsForSwitch();
+    state.lastEpisodesJson = '';
+    emit('ROUTE_CHANGED', { url: curHref, hash: window.location.hash || '' });
+    [150, 650, 1500].forEach(function (ms) {
+      setTimeout(function () {
+        scanDomAndPerformance();
+        emit('STATE_SNAPSHOT', readPageMeta());
+      }, ms);
+    });
+    return true;
+  }
+
+  if (window.history && typeof window.history.pushState === 'function') {
+    var origPushState = window.history.pushState;
+    window.history.pushState = function () {
+      var res = origPushState.apply(this, arguments);
+      setTimeout(notifyRouteChangeIfNeeded, 0);
+      return res;
+    };
+  }
+  if (window.history && typeof window.history.replaceState === 'function') {
+    var origReplaceState = window.history.replaceState;
+    window.history.replaceState = function () {
+      var res = origReplaceState.apply(this, arguments);
+      setTimeout(notifyRouteChangeIfNeeded, 0);
+      return res;
+    };
+  }
+  window.addEventListener('popstate', notifyRouteChangeIfNeeded);
+  window.addEventListener('hashchange', notifyRouteChangeIfNeeded);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {

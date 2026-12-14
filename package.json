@@ -12,6 +12,7 @@
     "setup:whisper": "npm --prefix chrome-extension install --ignore-scripts && node chrome-extension/scripts/setup-offline-asr.mjs",
     "setup": "npm run sync && npm run setup:sherpa && npm run setup:whisper",
     "validate": "node chrome-extension/scripts/validate-extension.mjs",
-    "pack": "node scripts/pack-release.mjs"
+    "pack": "node scripts/pack-release.mjs",
+    "pack:lite": "node scripts/pack-release.mjs --lite"
   }
 }

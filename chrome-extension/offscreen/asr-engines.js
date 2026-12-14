@@ -2,6 +2,10 @@ import {
   EnergyVadChunker,
   encodeWavFromInt16,
 } from '../vendor/usst-live-core/audio/pcm-vad.js';
+import {
+  buildAsrPrompt,
+  cleanAsrText,
+} from '../vendor/usst-live-core/subtitle/transcript-sanitizer.js';
 
 export const OFFLINE_MODEL_CACHE_NAMES = [
   'sherpa-onnx-models-v1',
@@ -263,6 +267,7 @@ class OpenAiCompatibleVadEngine {
     this.apiKey = (config.apiKey || '').trim();
     this.model = (config.model || 'FunAudioLLM/SenseVoiceSmall').trim();
     this.language = (config.language || 'zh').trim();
+    this.prompt = buildAsrPrompt('', config.hotwords || '');
     this.callbacks = callbacks;
     this.isLocal =
       /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(this.endpoint);
@@ -328,6 +333,8 @@ class OpenAiCompatibleVadEngine {
       form.append('file', new Blob([wavBuf], { type: 'audio/wav' }), 'segment.wav');
       if (this.model) form.append('model', this.model);
       if (this.language && this.language !== 'auto') form.append('language', this.language.split('-')[0]);
+      form.append('temperature', '0');
+      if (this.prompt) form.append('prompt', this.prompt);
       form.append('response_format', 'json');
       const init = {
         method: 'POST',
@@ -422,7 +429,8 @@ class OpenAiCompatibleVadEngine {
     if (!this.isLocal) {
       this.callbacks.onInterim?.({ text: '识别中...', startMs: chunk.startMs });
     }
-    const text = await this.postTranscriptionRequest(chunk.pcm);
+    const rawText = await this.postTranscriptionRequest(chunk.pcm);
+    const text = cleanAsrText(rawText, chunk.endMs - chunk.startMs, this.prompt);
     if (text) {
       this.callbacks.onFinal?.({
         text,

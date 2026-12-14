@@ -115,14 +115,16 @@ export function segmentOfflinePcm16(pcm16, options = {}) {
 
   const sampleRate = options.sampleRate ?? 16000;
   const frameMs = options.frameMs ?? 30;
-  const minRmsThreshold = options.minRmsThreshold ?? 0.008;
-  const noiseMultiplier = options.noiseMultiplier ?? 2.5;
+  const minRmsThreshold = options.minRmsThreshold ?? 0.011;
+  const noiseMultiplier = options.noiseMultiplier ?? 2.8;
   const maxAdaptiveThreshold = options.maxAdaptiveThreshold ?? 0.06;
   const preRollMs = options.preRollMs ?? 200;
-  const silenceHangoverMs = options.silenceHangoverMs ?? 450;
-  const minSpeechMs = options.minSpeechMs ?? 350;
-  const maxSegmentMs = options.maxSegmentMs ?? 12000;
-  const splitSearchWindowMs = options.splitSearchWindowMs ?? 3000;
+  const silenceHangoverMs = options.silenceHangoverMs ?? 750;
+  const trailingPadMs = options.trailingPadMs ?? 240;
+  const minSpeechMs = options.minSpeechMs ?? 450;
+  const maxSegmentMs = options.maxSegmentMs ?? 15000;
+  const splitSearchWindowMs = options.splitSearchWindowMs ?? 3500;
+  const mergeGapMs = options.mergeGapMs ?? 500;
 
   const totalSamples = pcm16.length;
   const frameSamples = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
@@ -146,13 +148,14 @@ export function segmentOfflinePcm16(pcm16, options = {}) {
 
   const preRollFrames = Math.max(0, Math.round(preRollMs / frameMs));
   const hangoverFrames = Math.max(1, Math.round(silenceHangoverMs / frameMs));
+  const trailingPadFrames = Math.max(1, Math.round(trailingPadMs / frameMs));
   const maxFrames = Math.max(1, Math.round(maxSegmentMs / frameMs));
   const splitWindowFrames = Math.max(
     1,
     Math.min(Math.max(1, maxFrames - 1), Math.round(splitSearchWindowMs / frameMs)),
   );
 
-  const segments = [];
+  const rawBounds = [];
   let prevEndFrame = 0;
 
   function emitSegment(startFrame, endFrame) {
@@ -160,23 +163,28 @@ export function segmentOfflinePcm16(pcm16, options = {}) {
     const clampedEndFrame = Math.min(frameCount, endFrame);
     if (clampedEndFrame <= clampedStartFrame) return;
 
+    // 过滤极短瞬间敲击/脉冲噪音（强活跃语音帧不足 5 帧 ≈ 150ms）
+    let strongFrames = 0;
+    for (let k = clampedStartFrame; k < clampedEndFrame; k++) {
+      if (frameRms[k] >= threshold * 1.15) strongFrames++;
+    }
+    if (strongFrames < 5) return;
+
     const startSample = clampedStartFrame * frameSamples;
     const endSample = Math.min(totalSamples, clampedEndFrame * frameSamples);
     const durationMs = ((endSample - startSample) / sampleRate) * 1000;
     if (durationMs < minSpeechMs) return;
 
-    segments.push({
-      index: segments.length,
+    rawBounds.push({
       startSample,
       endSample,
       startMs: Math.round((startSample / sampleRate) * 1000),
       endMs: Math.round((endSample / sampleRate) * 1000),
-      pcm: pcm16.subarray(startSample, endSample),
     });
     prevEndFrame = clampedEndFrame;
   }
 
-  // Pass 2: 按静音尾迹与能量低谷切分语音段，无重叠且零样本丢弃
+  // Pass 2: 按静音尾迹与能量低谷切分语音段，并裁剪尾部多余空白
   let inSpeech = false;
   let segStartFrame = 0;
   let lastVoicedFrame = 0;
@@ -197,7 +205,7 @@ export function segmentOfflinePcm16(pcm16, options = {}) {
     }
 
     if (!isVoiced && f - lastVoicedFrame >= hangoverFrames) {
-      emitSegment(segStartFrame, f + 1);
+      emitSegment(segStartFrame, Math.min(frameCount, lastVoicedFrame + trailingPadFrames + 1));
       inSpeech = false;
       continue;
     }
@@ -220,10 +228,37 @@ export function segmentOfflinePcm16(pcm16, options = {}) {
   }
 
   if (inSpeech) {
-    emitSegment(segStartFrame, Math.min(frameCount, lastVoicedFrame + hangoverFrames + 1));
+    emitSegment(segStartFrame, Math.min(frameCount, lastVoicedFrame + trailingPadFrames + 1));
   }
 
-  return segments;
+  // Pass 3: 合并相邻短碎片段，提升语义完整度与推理效率
+  const merged = [];
+  for (const seg of rawBounds) {
+    if (merged.length === 0) {
+      merged.push({ ...seg });
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    const gapMs = seg.startMs - prev.endMs;
+    const prevDurMs = prev.endMs - prev.startMs;
+    const curDurMs = seg.endMs - seg.startMs;
+    const totalDurMs = seg.endMs - prev.startMs;
+    if (gapMs <= mergeGapMs && totalDurMs <= maxSegmentMs && (prevDurMs < 1800 || curDurMs < 1800)) {
+      prev.endSample = seg.endSample;
+      prev.endMs = seg.endMs;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+
+  return merged.map((seg, index) => ({
+    index,
+    startSample: seg.startSample,
+    endSample: seg.endSample,
+    startMs: seg.startMs,
+    endMs: seg.endMs,
+    pcm: pcm16.subarray(seg.startSample, seg.endSample),
+  }));
 }
 
 export class EnergyVadChunker {

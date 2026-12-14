@@ -126,3 +126,20 @@ test('segmentOfflinePcm16 splits long continuous speech cleanly at quiet dips', 
   }
   assert.ok(segs[0].endMs >= 8700 && segs[0].endMs <= 9100);
 });
+
+test('segmentOfflinePcm16 rejects 60ms impulse knock and merges adjacent short fragments', () => {
+  const sampleRate = 16000;
+  const pcm = new Int16Array(10 * sampleRate).fill(300);
+
+  // Brief 60ms knock around 1.0s (< 5 strongly voiced frames -> rejected)
+  for (let i = sampleRate; i < sampleRate + 960; i++) pcm[i] = 6000;
+
+  // Two short ~1.0s fragments separated by 900ms pause (splits on hangover, then Pass 3 merges!)
+  for (let i = 3 * sampleRate; i < 4 * sampleRate; i++) pcm[i] = 6500;
+  for (let i = Math.floor(4.9 * sampleRate); i < Math.floor(5.8 * sampleRate); i++) pcm[i] = 6500;
+
+  const segs = segmentOfflinePcm16(pcm, { sampleRate });
+  assert.equal(segs.length, 1);
+  assert.ok(segs[0].startMs >= 2700 && segs[0].startMs <= 3050);
+  assert.ok(segs[0].endMs >= 5800 && segs[0].endMs <= 6200);
+});

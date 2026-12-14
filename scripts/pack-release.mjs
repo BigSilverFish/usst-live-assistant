@@ -11,6 +11,8 @@ const EXT_ROOT = path.join(REPO_ROOT, 'chrome-extension');
 const CORE_ROOT = path.join(REPO_ROOT, 'shared', 'usst-live-core');
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
 
+const isLite = process.argv.includes('--lite');
+
 const EXCLUDED_TOP_LEVEL = new Set([
   'node_modules',
   'scripts',
@@ -19,6 +21,17 @@ const EXCLUDED_TOP_LEVEL = new Set([
   'README.md',
 ]);
 const EXCLUDED_BASENAMES = new Set(['node_modules', '.DS_Store', 'Thumbs.db']);
+
+function isExcludedInLite(relPath) {
+  if (!isLite) return false;
+  if (relPath === 'vendor/asr-runtime/transformers.web.js') return true;
+  if (relPath.startsWith('vendor/asr-runtime/ort-wasm')) return true;
+  return (
+    relPath === 'vendor/sherpa-runtime/sherpa-onnx-asr.js' ||
+    relPath === 'vendor/sherpa-runtime/sherpa-onnx-wasm-main-asr.js' ||
+    relPath === 'vendor/sherpa-runtime/sherpa-onnx-wasm-main-asr.wasm'
+  );
+}
 
 function copyReleaseTree(srcDir, destDir, relBase = '') {
   fs.mkdirSync(destDir, { recursive: true });
@@ -29,6 +42,7 @@ function copyReleaseTree(srcDir, destDir, relBase = '') {
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     const nextRel = relBase ? `${relBase}/${entry.name}` : entry.name;
+    if (isExcludedInLite(nextRel)) continue;
 
     if (entry.isDirectory()) {
       copyReleaseTree(srcPath, destPath, nextRel);
@@ -66,8 +80,11 @@ try {
 }
 
 const stageRoot = path.join(DIST_DIR, 'stage');
-const stageFolder = path.join(stageRoot, 'usst-live-assistant');
-const zipName = `usst-live-assistant-v${version}.zip`;
+const stageFolderName = isLite ? 'usst-live-assistant-lite' : 'usst-live-assistant';
+const stageFolder = path.join(stageRoot, stageFolderName);
+const zipName = isLite
+  ? `usst-live-assistant-v${version}-lite.zip`
+  : `usst-live-assistant-v${version}.zip`;
 const zipPath = path.join(DIST_DIR, zipName);
 
 console.log(`3/3 Packaging ${path.relative(REPO_ROOT, zipPath)}...`);
@@ -85,7 +102,7 @@ try {
       stdio: 'inherit',
     });
   } else {
-    execFileSync('zip', ['-r', zipPath, 'usst-live-assistant'], {
+    execFileSync('zip', ['-r', zipPath, stageFolderName], {
       cwd: stageRoot,
       stdio: 'inherit',
     });
@@ -99,5 +116,8 @@ if (!fs.existsSync(zipPath)) {
   process.exit(1);
 }
 
-const sizeMb = (fs.statSync(zipPath).size / (1024 * 1024)).toFixed(2);
-console.log(`Release archive ready: ${path.relative(REPO_ROOT, zipPath)} (${sizeMb} MB)`);
+const rawBytes = fs.statSync(zipPath).size;
+const sizeLabel = rawBytes >= 1024 * 1024
+  ? `${(rawBytes / (1024 * 1024)).toFixed(2)} MB`
+  : `${(rawBytes / 1024).toFixed(1)} KB`;
+console.log(`Release archive ready: ${path.relative(REPO_ROOT, zipPath)} (${sizeLabel})`);
